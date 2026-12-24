@@ -198,8 +198,8 @@ function V2Drive() {
     <header class=${'v2-hero' + (photo ? ' has-photo' : '')}>
       <${PhotoLayer} photo=${photo} />
       <div class="v2-hero-text">
-        <span class="v2-eyebrow">openOMSI V2</span>
-        <b class="v2-title ellipsis">${c.map ? mapName(c.map) : 'openOMSI'}</b>
+        <span class="v2-eyebrow">SolverOMSI V2</span>
+        <b class="v2-title ellipsis">${c.map ? mapName(c.map) : 'SolverOMSI'}</b>
         ${v && html`<span class="v2-sub ellipsis">${withoutMaker(v.name, v.manufacturer)}</span>`}
       </div>
       <${PhotoCredit} class="v2-credit" photo=${photo} />

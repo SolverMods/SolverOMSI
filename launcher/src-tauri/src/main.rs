@@ -120,13 +120,13 @@ fn open_window(
         builder = builder.additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing");
     }
     builder
-        .title("openOMSI")
+        .title(omsi_cfg::brand::NAME)
         .inner_size(1280.0, 800.0)
         .min_inner_size(960.0, 620.0)
         .center()
         .prevent_overflow()
         // (the page's own background: no white window before the first picture)
-        .background_color(tauri::webview::Color(23, 24, 27, 255))
+        .background_color(tauri::webview::Color(18, 18, 20, 255))
         .visible(safe && !selftest())
         .show_when_loaded(!safe && !selftest())
         // (the page keeps polling the running games while the window rests behind one)

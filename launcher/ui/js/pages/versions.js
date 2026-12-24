@@ -15,7 +15,7 @@ function Row({ r, on, blocked, onPick }) {
   const off = r.current || !!r.broken || blocked;
   return html`<button type="button" class=${'list-item version' + (on ? ' on' : '')} disabled=${off} aria-pressed=${on} onClick=${() => onPick(r.version)}>
     <span class="grow">
-      <span class="title">openOMSI ${r.version}</span>
+      <span class="title">SolverOMSI ${r.version}</span>
       <span class="sub">${[day(r.date), r.size ? bytes(r.size) : ''].filter(Boolean).join(', ')}</span>
     </span>
     <span class="tags">

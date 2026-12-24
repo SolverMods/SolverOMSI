@@ -1,3 +1,17 @@
+# SolverOMSI notices and attribution
+
+SolverOMSI is a modified version of openOMSI 0.3.62 (https://github.com/openOMSI-org/openOMSI, commit
+38ae2eab06854922e77fe0df9e41cd733debf857), changed since December 2026: the player figures J and V,
+the name, the logo, the colours and the source of updates. It is an independent project, not an official
+openOMSI release. The source code of SolverOMSI is at https://github.com/SolverMods/SolverOMSI, under
+AGPL-3.0-only as openOMSI's.
+
+The letters of the SolverOMSI logo are outlines of the typeface Archivo (Copyright 2020 The Archivo Project
+Authors, https://github.com/Omnibus-Type/Archivo, SIL Open Font License 1.1). The sign follows the symbol of the
+Absolute Solver in the series *Murder Drones*; the series and its symbols belong to their owners.
+
+What follows is openOMSI's own notice, unchanged.
+
 # openOMSI notices and attribution
 
 This file is an index of known project and third-party notices, not a replacement for their full terms or an exhaustive dependency inventory.

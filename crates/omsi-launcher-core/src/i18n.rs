@@ -119,7 +119,12 @@ fn language() -> &'static str {
     }
 }
 
+/// `text` in the settings' language, with this program's name (`omsi_cfg::brand`).
 pub fn tr(text: &str) -> String {
+    omsi_cfg::brand::brand(text, lookup(text).into()).into_owned()
+}
+
+fn lookup(text: &str) -> String {
     type Words = (HashMap<String, String>, Index);
     static LOADED: Mutex<Option<(&'static str, Arc<Words>)>> = Mutex::new(None);
     let lang = language();

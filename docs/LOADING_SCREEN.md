@@ -61,11 +61,10 @@ lifetimes.
 
 ## Runtime artwork
 
-The loading screen uses the original openOMSI identity from the existing application
-assets. Its horizontal wordmark is rasterized from
-`assets/logos/openomsi-wordmark-light.svg` at 2400 pixels wide. The status row uses the transparent orange animation from the V3 reference package,
-with its original frame timings sampled at up to 30 FPS. The central wordmark uses
-the original logo. The progress bar and background transitions remain time-based.
+The loading screen carries SolverOMSI's logo: `assets/loading/wordmark.png` is the name over a strip of
+hazard stripes, 2400 pixels wide, and the status row shows the Absolute Solver's sign turning a third of a
+circle (`mark.png`, with the times of `mark-frames.json`). `scripts/make-icons.py` draws both. The progress
+bar and background transitions remain time-based.
 
 The HTML V3 stylesheet supplies the central wordmark placement, bottom status
 row, rounded track and graphics/phase labels. The software canvas follows its
@@ -73,9 +72,7 @@ windowed and fullscreen proportions. The startup and development-build headings
 are omitted. The reference ZIP, HTML and source animation stay outside the runtime
 build.
 
-The launcher and game menus use their original logos. Application and window icons,
-Android launcher icons, Apple asset catalogs and Windows/macOS installer artwork
-also use the original assets.
+The launcher, the game menus, the application and window icons and the installers use the same logo.
 
 ## Validation still needed
 

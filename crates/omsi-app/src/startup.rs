@@ -679,7 +679,7 @@ impl RendererStart {
 #[rustfmt::skip]
 pub(crate) fn fatal_message(text: &str) {
     log::error!("{text}");
-    eprintln!("openOMSI: {text}");
+    eprintln!("SolverOMSI: {text}");
     #[cfg(target_os = "linux")]
     linux_message(text);
     #[cfg(windows)]
@@ -687,7 +687,7 @@ pub(crate) fn fatal_message(text: &str) {
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (t, c) = (wide(text), wide("openOMSI"));
+        let (t, c) = (wide(text), wide(omsi_cfg::brand::NAME));
         unsafe {
             MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONERROR);
         }
@@ -706,8 +706,8 @@ fn linux_message(text: &str) {
         return;
     }
     let tries: [(&str, Vec<&str>); 3] = [
-        ("zenity", vec!["--error", "--title=openOMSI", "--width=520", "--no-markup", "--text", text]),
-        ("kdialog", vec!["--title", "openOMSI", "--error", text]),
+        ("zenity", vec!["--error", "--title=SolverOMSI", "--width=520", "--no-markup", "--text", text]),
+        ("kdialog", vec!["--title", omsi_cfg::brand::NAME, "--error", text]),
         ("xmessage", vec!["-center", text]),
     ];
     for (program, args) in tries {

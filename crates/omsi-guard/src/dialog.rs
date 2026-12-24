@@ -25,7 +25,7 @@ pub enum Message {
     GiveUp { version: String, log: String },
 }
 
-const DOWNLOADS: &str = "https://github.com/openOMSI-org/openOMSI/releases/latest";
+const DOWNLOADS: &str = "https://github.com/SolverMods/SolverOMSI/releases/latest";
 
 impl Message {
     /// The text in the settings' language.
@@ -108,7 +108,7 @@ fn platform_ask(text: &str) -> bool {
     let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let (no, yes) = (q(&tr("No")), q(&tr("Yes")));
     let script = format!(
-        "set r to display dialog \"{}\" with title \"openOMSI\" buttons {{\"{no}\", \"{yes}\"}} default button 2 with icon caution\nbutton returned of r",
+        "set r to display dialog \"{}\" with title \"SolverOMSI\" buttons {{\"{no}\", \"{yes}\"}} default button 2 with icon caution\nbutton returned of r",
         q(text)
     );
     std::process::Command::new("osascript")
@@ -129,7 +129,7 @@ fn platform_ask(text: &str) -> bool {
             .chain(std::iter::once(0))
             .collect::<Vec<u16>>()
     };
-    let (b, t) = (wide(text), wide("openOMSI"));
+    let (b, t) = (wide(text), wide(omsi_cfg::brand::NAME));
     // SAFETY: two NUL-terminated wide strings that live through the call
     let answer = unsafe {
         MessageBoxW(
@@ -147,7 +147,7 @@ fn platform_ask(text: &str) -> bool {
     let desktop =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     if !desktop {
-        eprintln!("openOMSI: {text}");
+        eprintln!("SolverOMSI: {text}");
         return false;
     }
     let (yes, no) = (trf("Yes", &[]), trf("No", &[]));
@@ -167,14 +167,14 @@ fn platform_ask(text: &str) -> bool {
     }
     let kdialog = std::process::Command::new("kdialog")
         .arg("--title")
-        .arg("openOMSI")
+        .arg(omsi_cfg::brand::NAME)
         .arg("--yesno")
         .arg(text)
         .status();
     match kdialog {
         Ok(s) if s.code().is_some() => s.success(),
         _ => {
-            eprintln!("openOMSI: {text}");
+            eprintln!("SolverOMSI: {text}");
             false
         }
     }
@@ -182,7 +182,7 @@ fn platform_ask(text: &str) -> bool {
 
 #[cfg(any(target_os = "android", not(any(unix, windows))))]
 fn platform_ask(text: &str) -> bool {
-    eprintln!("openOMSI: {text}");
+    eprintln!("SolverOMSI: {text}");
     false
 }
 
@@ -193,11 +193,11 @@ fn platform_show(text: &str, last: bool) {
     let script = if last {
         let (close, open) = (q(&tr("Close")), q(&tr("Open the download page")));
         format!(
-            "set r to display dialog \"{quoted}\" with title \"openOMSI\" buttons {{\"{close}\", \"{open}\"}} default button 2 with icon caution\nif button returned of r is \"{open}\" then open location \"{DOWNLOADS}\""
+            "set r to display dialog \"{quoted}\" with title \"SolverOMSI\" buttons {{\"{close}\", \"{open}\"}} default button 2 with icon caution\nif button returned of r is \"{open}\" then open location \"{DOWNLOADS}\""
         )
     } else {
         format!(
-            "display dialog \"{quoted}\" with title \"openOMSI\" buttons {{\"{}\"}} default button 1 giving up after 20",
+            "display dialog \"{quoted}\" with title \"SolverOMSI\" buttons {{\"{}\"}} default button 1 giving up after 20",
             q(&tr("OK"))
         )
     };
@@ -226,7 +226,7 @@ fn platform_show(text: &str, last: bool) {
     } else {
         text.to_string()
     };
-    let (b, t) = (wide(&body), wide("openOMSI"));
+    let (b, t) = (wide(&body), wide(omsi_cfg::brand::NAME));
     let style = if last {
         MB_YESNO | MB_ICONWARNING
     } else {
@@ -258,21 +258,21 @@ fn platform_show(text: &str, last: bool) {
         .unwrap_or(false)
         || std::process::Command::new("kdialog")
             .arg("--title")
-            .arg("openOMSI")
+            .arg(omsi_cfg::brand::NAME)
             .arg(if last { "--error" } else { "--msgbox" })
             .arg(text)
             .status()
             .map(|s| s.code().is_some())
             .unwrap_or(false);
     if !shown {
-        eprintln!("openOMSI: {text}");
+        eprintln!("SolverOMSI: {text}");
     }
 }
 
 #[cfg(any(target_os = "android", not(any(unix, windows))))]
 fn platform_show(text: &str, _last: bool) {
     // (a phone: the launcher shows what happened; here it goes into the logs)
-    eprintln!("openOMSI: {text}");
+    eprintln!("SolverOMSI: {text}");
 }
 
 #[cfg(test)]

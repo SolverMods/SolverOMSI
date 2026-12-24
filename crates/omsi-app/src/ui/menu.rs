@@ -34,7 +34,7 @@ pub(super) fn border() -> [u8; 4] {
     own([255, 255, 255, 15], |p| p.edge)
 }
 pub(super) fn accent() -> [u8; 4] {
-    own([232, 160, 48, 255], |p| p.accent)
+    own([255, 204, 0, 255], |p| p.accent)
 }
 pub(super) fn accent_soft() -> [u8; 4] {
     fade(self::accent(), 34.0 / 255.0)
@@ -1112,7 +1112,7 @@ impl Ui {
         let name_w = self.put(
             r,
             scene,
-            "openOMSI",
+            omsi_cfg::brand::NAME,
             (20.0 * s) as u32 | BOLD,
             self::white(),
             bx,

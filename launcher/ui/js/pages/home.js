@@ -56,7 +56,7 @@ function Hero() {
     <${PhotoLayer} photo=${photo} />
     <div class="home-hero-body">
       ${s.config?.profile && html`<span class="home-eyebrow ellipsis">${s.config.profile}</span>`}
-      <b class="home-title ellipsis">${map || 'openOMSI'}</b>
+      <b class="home-title ellipsis">${map || 'SolverOMSI'}</b>
       <div class="home-chips">
         ${v && html`<${Chip} icon="bus">${withoutMaker(v.name, v.manufacturer)}</${Chip}>`}
         ${service && html`<${Chip} icon="route">${service}</${Chip}>`}

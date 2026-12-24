@@ -329,7 +329,7 @@ pub fn run() -> Result<()> {
         default_hook(info);
     }));
     log::info!(
-        "openOMSI {VERSION}, build {BUILD}{}",
+        "SolverOMSI {VERSION} (made from openOMSI), build {BUILD}{}",
         if std::env::var_os("MallocLargeCache").is_some() {
             " (large allocations returned at once)"
         } else {

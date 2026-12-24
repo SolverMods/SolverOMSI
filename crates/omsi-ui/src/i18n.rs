@@ -85,8 +85,12 @@ fn by_template(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Option<St
     TEMPLATES.read().ok()?.as_ref()?.templated(text, lookup)
 }
 
-/// `text` in the interface's language.
+/// `text` in the interface's language, with this program's name (`omsi_cfg::brand`).
 pub fn tr(text: &str) -> Cow<'_, str> {
+    omsi_cfg::brand::brand(text, lookup(text))
+}
+
+fn lookup(text: &str) -> Cow<'_, str> {
     let Ok(s) = STATE.read() else {
         return Cow::Borrowed(text);
     };

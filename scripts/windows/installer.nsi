@@ -11,7 +11,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 ${UnStrLoc}
 
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\openOMSI"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SolverOMSI"
 ; the WebView2 runtime's client key of Microsoft's updater (the same for every installation)
 !define WEBVIEW2_KEY "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 ; OMSI 2 on Steam (app 252530)
@@ -21,11 +21,11 @@ Var Omsi2Dir
 Var Omsi2Field
 Var Omsi2Browse
 
-Name "openOMSI"
+Name "SolverOMSI"
 OutFile "${OUT}"
-InstallDir "$LOCALAPPDATA\Programs\openOMSI"
+InstallDir "$LOCALAPPDATA\Programs\SolverOMSI"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
-BrandingText "openOMSI ${VERSION}"
+BrandingText "SolverOMSI ${VERSION}"
 
 !define MUI_ICON "assets\icons\app\openomsi.ico"
 !define MUI_UNICON "assets\icons\app\openomsi.ico"
@@ -80,7 +80,7 @@ Page custom Omsi2Page Omsi2Leave
 
 !include "scripts\windows\installer-strings.nsh"
 
-Section "!openOMSI" SecGame
+Section "!SolverOMSI" SecGame
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "${DIST}\*.*"
@@ -94,10 +94,10 @@ Section "!openOMSI" SecGame
       FileClose $0
     ${EndIf}
   ${EndIf}
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "openOMSI"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "SolverOMSI"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\openomsi.exe"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "openOMSI"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/openOMSI-org/openOMSI"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "SolverOMSI"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/SolverMods/SolverOMSI"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
@@ -105,11 +105,11 @@ Section "!openOMSI" SecGame
 SectionEnd
 
 Section "$(SEC_STARTMENU)" SecStartMenu
-  CreateShortcut "$SMPROGRAMS\openOMSI.lnk" "$INSTDIR\openomsi.exe"
+  CreateShortcut "$SMPROGRAMS\SolverOMSI.lnk" "$INSTDIR\openomsi.exe"
 SectionEnd
 
 Section "$(SEC_DESKTOP)" SecDesktop
-  CreateShortcut "$DESKTOP\openOMSI.lnk" "$INSTDIR\openomsi.exe"
+  CreateShortcut "$DESKTOP\SolverOMSI.lnk" "$INSTDIR\openomsi.exe"
 SectionEnd
 
 ; The launcher draws its window with Microsoft Edge WebView2 (part of Windows 11 and of an
@@ -278,7 +278,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\.openomsi-update"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\openOMSI.lnk"
-  Delete "$DESKTOP\openOMSI.lnk"
+  Delete "$SMPROGRAMS\SolverOMSI.lnk"
+  Delete "$DESKTOP\SolverOMSI.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd

@@ -1,5 +1,5 @@
-//! The launcher's look: flat and dark (neutral greys, no tint), one amber accent used
-//! sparingly - after the calm menus of Euro Truck Simulator 2.
+//! The launcher's look: flat and dark (neutral greys, no tint), one accent, the Absolute
+//! Solver's yellow, used sparingly - after the calm menus of Euro Truck Simulator 2.
 //!
 //! The game's screens read their colours from the palette in force ([`th`]): openOMSI's own,
 //! dark ([`Palette::OPENOMSI`]) or light ([`Palette::LIGHT`]) as the player chose
@@ -76,11 +76,11 @@ pub struct Palette {
 
 impl Palette {
     pub const OPENOMSI: Palette = Palette {
-        accent: Color::rgba(232, 160, 48, 1.0),
+        accent: Color::rgba(255, 204, 0, 1.0),
         accent_2: Color::rgba(96, 160, 232, 1.0),
         danger: Color::rgba(222, 78, 68, 1.0),
         ok: Color::rgba(104, 190, 118, 1.0),
-        warn: Color::rgba(232, 170, 70, 1.0),
+        warn: Color::rgba(255, 154, 46, 1.0),
         text: Color::rgba(236, 236, 236, 1.0),
         text_soft: Color::rgba(200, 200, 200, 1.0),
         text_dim: Color::rgba(142, 142, 142, 1.0),
@@ -99,8 +99,8 @@ impl Palette {
         ink: Color::rgba(237, 237, 237, 1.0),
         ink_2: Color::rgba(184, 184, 184, 1.0),
         ink_muted: Color::rgba(138, 138, 138, 1.0),
-        accent_hover: Color::rgba(240, 173, 69, 1.0),
-        accent_ink: Color::rgba(26, 18, 6, 1.0),
+        accent_hover: Color::rgba(255, 217, 64, 1.0),
+        accent_ink: Color::rgba(18, 18, 20, 1.0),
         danger_2: Color::rgba(229, 83, 75, 1.0),
         radius: 8.0,
         glass: None,
@@ -108,7 +108,7 @@ impl Palette {
 
     /// openOMSI's light look (the setting `ui_theme` "light").
     pub const LIGHT: Palette = Palette {
-        accent: Color::rgba(185, 120, 14, 1.0),
+        accent: Color::rgba(160, 122, 0, 1.0),
         accent_2: Color::rgba(52, 116, 184, 1.0),
         danger: Color::rgba(188, 54, 48, 1.0),
         ok: Color::rgba(42, 132, 62, 1.0),
@@ -131,8 +131,8 @@ impl Palette {
         ink: Color::rgba(28, 28, 28, 1.0),
         ink_2: Color::rgba(76, 76, 76, 1.0),
         ink_muted: Color::rgba(112, 112, 112, 1.0),
-        accent_hover: Color::rgba(204, 137, 22, 1.0),
-        accent_ink: Color::rgba(30, 20, 4, 1.0),
+        accent_hover: Color::rgba(186, 142, 0, 1.0),
+        accent_ink: Color::rgba(18, 18, 20, 1.0),
         danger_2: Color::rgba(203, 62, 55, 1.0),
         radius: 8.0,
         glass: None,

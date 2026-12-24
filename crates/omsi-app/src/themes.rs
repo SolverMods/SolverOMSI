@@ -382,7 +382,7 @@ pub(crate) fn current() -> Option<Arc<Theme>> {
 pub(crate) fn choices() -> &'static [(String, String)] {
     static LIST: OnceLock<Vec<(String, String)>> = OnceLock::new();
     LIST.get_or_init(|| {
-        let mut out = vec![(String::new(), "openOMSI".to_string())];
+        let mut out = vec![(String::new(), omsi_cfg::brand::NAME.to_string())];
         for (id, dir) in found() {
             // (its name, without reading its pictures)
             let name = std::fs::read_to_string(dir.join("theme.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|n| n.trim().chars().take(MAX_NAME).collect::<String>())).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());

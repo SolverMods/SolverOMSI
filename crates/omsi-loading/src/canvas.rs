@@ -11,7 +11,7 @@ const EMBEDDED_TIMINGS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mark-f
 const CREDIT: &str = "Community photo by: \"{author}\"";
 const INK: [u8; 3] = [245, 245, 245];
 const MUTED: [u8; 3] = [167, 169, 174];
-const ACCENT: [u8; 3] = [255, 139, 39];
+const ACCENT: [u8; 3] = [255, 204, 0];
 const FOOT: [u8; 3] = [132, 139, 149];
 const VEIL: [u8; 3] = [5, 7, 9];
 
@@ -48,7 +48,7 @@ impl Canvas {
             backdrop_credit: None,
             credit_template: translate(CREDIT),
             previous_backdrop: None,
-            font: FontRef::try_from_slice(INTER).expect("embedded openOMSI font"),
+            font: FontRef::try_from_slice(INTER).expect("embedded font"),
             wordmark,
             mark,
             tips: crate::tips::Tips::new(translate),
@@ -172,7 +172,7 @@ impl Canvas {
                 );
             } else {
                 let size = 4.0 * unit;
-                let text = "openOMSI";
+                let text = "SolverOMSI";
                 let text_width = text_width(&self.font, text, size);
                 draw_text(
                     &mut self.backdrop,

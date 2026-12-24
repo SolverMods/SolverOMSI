@@ -257,7 +257,7 @@ fn offer_webview2() -> bool {
         wide(&tr(
             "The openOMSI launcher shows its window with Microsoft Edge WebView2, which this Windows does not have yet.\n\nInstall it now with Microsoft's installer?",
         )),
-        wide("openOMSI"),
+        wide(omsi_cfg::brand::NAME),
     );
     // SAFETY: both strings are NUL-terminated and live for the call
     if unsafe {

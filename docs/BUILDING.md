@@ -267,21 +267,16 @@ changed nothing.
 
 ## Icons
 
-The application icon is made from the logos in `assets/logos`:
-
-- `assets/icons/app/openomsi.svg` for Windows and Linux.
-- `assets/icons/app/openomsi-macos.svg` for macOS (with the standard margin).
-
-From them come `openomsi.ico` (embedded into the Windows programs at build time), `openomsi.icns`
-(the macOS bundle) and `openomsi-256.png` (the window icon on Windows and Linux). After you
-change the SVGs, regenerate them:
+The logo's master files are in `assets/logos`. One script draws everything else from them: the icons
+in `assets/icons/app` (they keep openOMSI's file names, which the build scripts look for), the
+launcher's logo, the loading screen's name and animation, the installers' pictures and the Android and
+Apple icons:
 
 ```bash
-scripts/make-icons.sh
+python scripts/make-icons.py
 ```
 
-It needs `resvg` (`cargo install resvg`), `iconutil` (macOS) and Python 3 with Pillow and
-fontTools. It also renders the pictures of the Windows installer and the macOS disk image.
+It needs Chrome or Chromium and `ffmpeg`. `apple/Resources/AppIcon.icon` (Icon Composer) is kept by hand.
 
 ## Common build errors
 

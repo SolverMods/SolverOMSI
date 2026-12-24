@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const file = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
-const release = file('../../.github/workflows/release.yml');
+const release = file('../../.github/workflows-openomsi/release.yml');
 const packager = file('../../scripts/windows/package-streamline.ps1');
 const installer = file('../../scripts/windows/install-streamline.ps1');
 const backend = file('../src-tauri/src/nvidia_dlss.rs');

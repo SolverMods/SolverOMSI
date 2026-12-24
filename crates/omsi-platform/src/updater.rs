@@ -1,4 +1,6 @@
-//! Updates from the project's GitHub releases (github.com/openOMSI-org/openOMSI).
+//! Updates from the project's GitHub releases (github.com/SolverMods/SolverOMSI). Never from
+//! openOMSI's: they would put openOMSI in SolverOMSI's place. While the project has no release
+//! (or its repository is private), the check finds this build up to date.
 //!
 //! A release a maintainer starts from main publishes `v<MAJOR.MINOR.PATCH>` with one archive
 //! per platform (see .github/workflows/release.yml). The launcher asks the GitHub API for the
@@ -57,13 +59,13 @@ mod unpack;
 pub use unpack::unpack;
 
 /// The project on GitHub.
-pub const REPO: &str = "openOMSI-org/openOMSI";
-pub const REPO_URL: &str = "https://github.com/openOMSI-org/openOMSI";
-const LATEST_API: &str = "https://api.github.com/repos/openOMSI-org/openOMSI/releases/latest";
+pub const REPO: &str = "SolverMods/SolverOMSI";
+pub const REPO_URL: &str = "https://github.com/SolverMods/SolverOMSI";
+const LATEST_API: &str = "https://api.github.com/repos/SolverMods/SolverOMSI/releases/latest";
 const RELEASES_API: &str =
-    "https://api.github.com/repos/openOMSI-org/openOMSI/releases?per_page=100";
+    "https://api.github.com/repos/SolverMods/SolverOMSI/releases?per_page=100";
 const RELEASE_PAGES: u32 = 5;
-const NEWEST_API: &str = "https://api.github.com/repos/openOMSI-org/openOMSI/releases?per_page=10";
+const NEWEST_API: &str = "https://api.github.com/repos/SolverMods/SolverOMSI/releases?per_page=10";
 pub const FIRST_SELF_TESTED: &str = "0.2.32";
 
 /// A build the App Store delivers (every iPhone and iPad build, and a Mac build made with
@@ -456,6 +458,12 @@ fn short_error(e: &ureq::Error) -> String {
     }
 }
 
+/// GitHub knows no release here (404: none published yet, or a private repository), which is
+/// no failure: there is nothing to update to.
+fn no_releases(e: &anyhow::Error) -> bool {
+    e.to_string().ends_with("(404)")
+}
+
 /// The latest release when it is newer than this build and has a file for this platform.
 pub fn latest() -> anyhow::Result<Option<Release>> {
     latest_on(beta_channel())
@@ -510,6 +518,7 @@ fn latest_on(beta: bool) -> anyhow::Result<Option<Release>> {
             .and_then(|t| Ok(serde_json::from_str::<serde_json::Value>(&t)?))
         {
             Ok(v) => newest_of(&v, current_version(), &crate::recovery::listed_broken()),
+            Err(e) if no_releases(&e) => Ok(None),
             Err(e) => {
                 log::info!(
                     "update check (beta): the GitHub API: {e:#} - asking github.com for the stable release"
@@ -527,6 +536,7 @@ fn latest_on(beta: bool) -> anyhow::Result<Option<Release>> {
             &broken,
             !cfg!(any(target_os = "android", target_os = "ios")),
         ),
+        Err(e) if no_releases(&e) => Ok(None),
         // (the API: an address over its limit gets 403 for an hour, and some networks reach
         // github.com but not api.github.com - github.com says the latest tag as well)
         Err(e) => {
@@ -766,7 +776,7 @@ fn releases_paged(
         let items =
             match fetch(page).and_then(|t| Ok(serde_json::from_str::<serde_json::Value>(&t)?)) {
                 Ok(serde_json::Value::Array(items)) => items,
-                Err(e) if page == 1 => return Err(e),
+                Err(e) if page == 1 && !no_releases(&e) => return Err(e),
                 _ => break,
             };
         let full = items.len() == 100;

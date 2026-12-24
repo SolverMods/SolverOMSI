@@ -1,3 +1,9 @@
+# SolverOMSI and the openOMSI marks
+
+SolverOMSI is an independent project made from openOMSI's source code. It uses its own name and logo and not
+openOMSI's, and is not presented as an official openOMSI release. Where the program or its documents say
+"openOMSI", they mean that project, its services or its file names. openOMSI's own terms follow, unchanged.
+
 # openOMSI trademarks and project identity
 
 ## Project identity and historical attribution

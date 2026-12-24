@@ -11,7 +11,7 @@ import { RadioStations } from './radio-stations.js';
 import { SettingsNavigation } from './settings-navigation.js';
 import { OptimiseBlock } from './optimise.js';
 
-const REPO_URL = 'https://github.com/openOmsi-project/openOMSI';
+const REPO_URL = 'https://github.com/SolverMods/SolverOMSI';
 const PRIVACY_URL = 'https://openomsi.org/privacy/';
 
 /** A number, also of the text a select keeps ("0.65"); NaN for anything else. */
@@ -411,7 +411,7 @@ function CornerRow() {
     <${Name} label="Corner" />
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;width:110px;height:64px;padding:5px;border-radius:6px;border:1px solid var(--line);background:var(--surface-2)">
       ${CORNERS.map(([v, label]) => html`<button type="button" title=${t(label)} aria-label=${t(label)} aria-pressed=${cur === v}
-        style=${`border:0;border-radius:3px;cursor:pointer;background:${cur === v ? 'var(--accent)' : 'var(--surface-3)'}`}
+        style=${`border:0;border-radius:3px;cursor:pointer;background:${cur === v ? 'var(--accent-fill)' : 'var(--surface-3)'}`}
         onClick=${() => saveSettings({ navigator_corner: v })}></button>`)}
     </div>
   </div>`;
@@ -424,7 +424,7 @@ function VersionRow() {
     <div class="row wrap">
       <span class="muted small grow">${t('This is openOMSI {version}', { version: S.boot?.version || '' })}</span>
       ${S.boot?.versions && html`<${Button} small icon="history" label="Choose a version…" onClick=${() => setOpen(true)} />`}
-      <${Button} small kind="ghost" icon="external" onClick=${() => call('open_url', { url: REPO_URL }).catch((e) => toast(t(e.message), 'error'))}>github.com/openOmsi-project/openOMSI</${Button}>
+      <${Button} small kind="ghost" icon="external" onClick=${() => call('open_url', { url: REPO_URL }).catch((e) => toast(t(e.message), 'error'))}>github.com/SolverMods/SolverOMSI</${Button}>
       <${Button} small kind="ghost" label="Privacy" onClick=${() => call('open_url', { url: PRIVACY_URL }).catch((e) => toast(t(e.message), 'error'))} />
     </div>
     ${open && html`<${VersionsDialog} onClose=${() => setOpen(false)} />`}

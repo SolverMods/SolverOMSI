@@ -20,9 +20,16 @@ export const language = () => lang || 'en';
 const missing = new Set();
 window.missingTexts = () => [...missing].sort();
 
+/** This project's name in the texts. The keys and the tables keep openOMSI's, so that its new
+ * texts and translations can be taken over as they are; the texts that are about openOMSI itself
+ * (its plugin catalog, its servers) keep the name too. `omsi_cfg::brand` does the same. */
+const ABOUT_OPENOMSI = /plugin catalog|openOMSI maintainers|Run by openOMSI|made for openOMSI|openOMSI server|Get openOMSI/;
+export const branded = (key, text) => (ABOUT_OPENOMSI.test(key) ? text : text.replace(/openOMSI(?!\.app|\/)/g, 'SolverOMSI'));
+
 export function t(text, vars) {
   if (lang && text && !(text in table)) missing.add(text);
   let s = table[text] ?? text;
+  if (typeof s === 'string' && s.includes('openOMSI')) s = branded(text, s);
   if (Array.isArray(vars)) {
     // the game's own keys hold Rust's positional `{}`
     let i = 0;

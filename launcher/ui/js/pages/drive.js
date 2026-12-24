@@ -195,7 +195,7 @@ export function DatePicker({ value, onPick, onClose }) {
         ${Array.from({ length: days }, (_, i) => {
           const d = iso(i + 1);
           const on = d === value;
-          const bg = on ? 'background:var(--accent);color:#000;font-weight:600;' : 'background:var(--surface-2);color:var(--text);';
+          const bg = on ? 'background:var(--accent-fill);color:#000;font-weight:600;' : 'background:var(--surface-2);color:var(--text);';
           const ring = d === today && !on ? 'box-shadow:inset 0 0 0 1px var(--accent);' : '';
           return html`<button type="button" style=${cell + bg + ring} onClick=${() => onPick(d)}>${i + 1}</button>`;
         })}

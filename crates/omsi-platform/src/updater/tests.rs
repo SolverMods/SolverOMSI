@@ -137,6 +137,8 @@ fn stable_releases_behind_a_page_of_betas_are_found() {
     };
     assert_eq!(releases_paged(page_two_fails, false).unwrap().len(), 1);
     assert!(releases_paged(|_| anyhow::bail!("offline"), false).is_err());
+    let none_yet = |_| anyhow::bail!("the server answered with an error (404)");
+    assert!(releases_paged(none_yet, false).unwrap().is_empty());
 
     let pages = std::cell::Cell::new(0);
     let reaches_unlisted = |page: u32| {
