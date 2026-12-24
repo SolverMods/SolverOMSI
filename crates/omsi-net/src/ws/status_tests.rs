@@ -20,6 +20,25 @@ fn the_status_tells_the_date() {
     assert_eq!(ServerInfo::from_json(old).unwrap().date, "");
 }
 
+/// A game up to 0.3.62 asks for the status under the mods' `/tcp` before it fetches them through
+/// the host's tunnel: a host answers it there as at `/status`.
+#[test]
+fn the_status_answers_where_older_games_ask_for_the_mods_tunnel() {
+    let gateway = crate::ws::WsGateway::start(
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1:9".parse().unwrap(),
+        ServerInfo::default(),
+    )
+    .unwrap();
+    for base in ["", "/tcp"] {
+        let base = format!("http://{}{base}", gateway.addr);
+        assert!(
+            crate::ws::reachable(&base, std::time::Duration::from_secs(5)),
+            "{base}"
+        );
+    }
+}
+
 #[test]
 fn server_fleet_catalog_is_optional_for_old_servers() {
     let old =

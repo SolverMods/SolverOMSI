@@ -63,6 +63,11 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
 
 ### Fixes
 
+- **The other players' buses come through the host's tunnel again**: a game that joined by code and
+  could not reach the host's TCP port took every host's tunnel for a dead one, because it asked for
+  the host's status at the wrong address (`…/tcp/status`). It said *Host's mods could not be
+  downloaded* and drew a stand-in for the host's bus. It asks at the right address now, and a host
+  answers at the old one too, so games up to 0.3.62 get its mods as well.
 - **Online sessions no longer depend on Cloudflare's free quick tunnels alone**: when the address of
   a host's quick tunnel does not answer, as for everybody on 15 December 2026, the game opens a
   backup tunnel at `https://p-….openomsi.net` and gives that one to the joining players.

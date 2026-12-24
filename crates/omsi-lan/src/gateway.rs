@@ -750,6 +750,39 @@ pub fn tunnel_refresh(session: u64) -> omsi_net::ws::Refresh {
 mod tests {
     use super::*;
 
+    /// A host whose status is at `/status` alone, any other path being its page for people, as
+    /// the hosts of 0.3.62 have it: its tunnel is found to answer. One that is gone is not.
+    #[test]
+    fn a_hosts_working_tunnel_answers_for_its_mods() {
+        use std::io::{Read, Write};
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = host.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut c in host.incoming().flatten() {
+                let mut head = [0u8; 2048];
+                let n = c.read(&mut head).unwrap_or(0);
+                let body = if head[..n].starts_with(b"GET /status ") {
+                    r#"{"name":"Host","map":"maps/Test/global.cfg"}"#
+                } else {
+                    "<!doctype html><title>Host</title>"
+                };
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let tunnel = omsi_net::ws::ws_url(&format!("http://{addr}")).map(tcp_of);
+        assert_eq!(tunnel, Some(format!("ws://{addr}/tcp")));
+        assert!(tcp_answers(&tunnel.unwrap()));
+        let gone = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(!tcp_answers(&format!("ws://{gone}/tcp")));
+    }
+
     /// A game joining through a tunnel takes the server's direct address when the server tells
     /// one and it answers; the tunnel when it tells none, or one that does not answer.
     #[test]
@@ -900,6 +933,15 @@ fn tcp_of(base: String) -> String {
     format!("{}/tcp", base.strip_suffix("/ws").unwrap_or(&base))
 }
 
+/// Whether the host's server answers behind its `…/tcp` address: its status is asked for at the
+/// base that address was made of (`tcp_of`). It was asked for at `…/tcp/status`, where a host
+/// shows its web page for people: every working tunnel was taken for a dead one, and the other
+/// players' buses never came to a game whose way to the host's TCP port was shut.
+fn tcp_answers(tcp_url: &str) -> bool {
+    omsi_net::ws::http_base(tcp_url.strip_suffix("/tcp").unwrap_or(tcp_url))
+        .is_some_and(|base| omsi_net::ws::reachable(&base, Duration::from_secs(5)))
+}
+
 /// The host's newest signed tunnel, as a `…/tcp` address.
 fn tunnel_tcp(session: u64) -> Option<String> {
     omsi_net::bridge::lookup_tunnel(session)
@@ -934,9 +976,7 @@ pub(crate) fn mods_tunnel(
         return Some((tcp_of(url), route));
     }
     if let Some(url) = tunnel_tcp(session) {
-        let answers = omsi_net::ws::http_base(&url)
-            .is_some_and(|b| omsi_net::ws::reachable(&b, Duration::from_secs(5)));
-        if answers {
+        if tcp_answers(&url) {
             let current = Arc::new(std::sync::Mutex::new(url.clone()));
             let route: omsi_net::ws::TcpRoute = Arc::new(move |failed| {
                 let mut c = current.lock().unwrap_or_else(|e| e.into_inner());

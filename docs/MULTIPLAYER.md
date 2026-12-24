@@ -300,6 +300,7 @@ The full list of flags is in [Command line](COMMAND_LINE.md).
 **"Host's mods could not be downloaded" (the other players' buses and the host's AI buses are missing)**
 - A joining game reaches the host's mods on TCP 27015, the same number as the session's UDP port. A router that forwards only UDP lets the game in, but not the mods: the host forwards TCP 27015 as well (or the port the host's game says it uses).
 - Without that, the mods go through the host's tunnel or a dedicated server's web port. A tunnel whose host side is gone is passed over, and the log says so (`LAN mods: the host's tunnel … does not answer`).
+- Games up to 0.3.62 pass over a working tunnel too when they join by code. Update the host or the joining game, or join by the tunnel's `https://…` address instead of the code ([Add a server by its address](#add-a-server-by-its-address)).
 - Buses and AI vehicles that are not installed on the joining game are left out of its world.
 
 **"both players need the same version"**

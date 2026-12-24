@@ -920,7 +920,9 @@ fn serve(
                 let (status, text) = local_admin(&request, peer, info);
                 (status, "text/plain; charset=utf-8", text.into_bytes())
             }
-            "/status" | "/status.json" => (
+            // (`/tcp/status`: where games up to 0.3.62 ask before they fetch the host's mods
+            // through its tunnel; the page for people there read as a dead tunnel to them)
+            "/status" | "/status.json" | "/tcp/status" => (
                 "200 OK",
                 "application/json",
                 info.lock()
