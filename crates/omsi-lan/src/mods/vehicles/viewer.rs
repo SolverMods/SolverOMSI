@@ -68,7 +68,13 @@ pub(crate) struct Viewer {
     asked: Mutex<HashMap<String, std::time::Instant>>,
     /// Bytes of other players' buses fetched this session (`MAX_SESSION_DOWNLOAD`).
     fetched: std::sync::atomic::AtomicU64,
+    /// The buses this machine's own copy was found not to be (`not_ours`), and the content
+    /// (`omsi_cfg::content_generation`) that was found with.
+    others: Mutex<(u64, HashMap<NotOurs, String>)>,
 }
+
+/// A bus as a player announces it: its fingerprint, its path and its paint.
+type NotOurs = (String, String, String);
 
 /// A bus whose files to fetch take more than this is not fetched: another stands in for it
 /// (the heaviest buses players drive are ~800 MB). Any announced bus was downloaded, however
@@ -206,6 +212,12 @@ impl Viewer {
         // (asked long enough ago for `may_retry`, whatever the failure: `retry_after` never
         // waits longer than `RETRY`)
         let due = now.checked_sub(RETRY).unwrap_or(now);
+        // (and this machine's own copies are looked at again: one may have been updated since)
+        self.others
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clear();
         let mut n = 0;
         for (w, at, fails) in self.wanted().values_mut() {
             if matches!(w, Wanted::Failed(why) if !why.settled()) {
@@ -214,6 +226,43 @@ impl Viewer {
             }
         }
         n
+    }
+
+    /// Why this machine's own copy is not the bus `(fingerprint, path, paint)`, as `look`
+    /// (`local_copy`) finds it - looked at once for as long as the content stays the same: it
+    /// goes over every file of the bus (2000 for an articulated one, seconds of work), and a bus
+    /// whose host cannot be reached is asked for again every few seconds for the whole session
+    /// (`Failure::retry_after`).
+    pub(super) fn not_ours(
+        &self,
+        bus: NotOurs,
+        look: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Result<PathBuf, String> {
+        let now = omsi_cfg::content_generation();
+        {
+            let mut others = self.others.lock().unwrap_or_else(|e| e.into_inner());
+            // (new content, or fingerprints a player made up)
+            if others.0 != now || others.1.len() > 1024 {
+                *others = (now, HashMap::new());
+            }
+            if let Some(why) = others.1.get(&bus) {
+                return Err(why.clone());
+            }
+        }
+        // (not under the lock: the look takes seconds)
+        let found = look();
+        if let Err(why) = &found {
+            let mut others = self.others.lock().unwrap_or_else(|e| e.into_inner());
+            if others.0 == now {
+                log::info!(
+                    "vehicles: {} ({}): {why}; asking the host for it by its content",
+                    bus.1,
+                    bus.2
+                );
+                others.1.insert(bus, why.clone());
+            }
+        }
+        found
     }
 
     /// `fp` was asked for at `at` (a test's way to have asked long ago).
@@ -385,7 +434,15 @@ impl Viewer {
                     Wanted::Mounted(_) => {
                         log::info!("vehicles: {bus} ({paint}) fetched by its content ({fp})")
                     }
-                    Wanted::Failed(e) => log::warn!("vehicles: {bus} ({paint}) as {fp}: {e}"),
+                    // (asked for again every few seconds: said the first times only)
+                    Wanted::Failed(e) => {
+                        let fails = self.wanted().get(&fp).map_or(0, |w| w.2);
+                        if fails < GIVE_UP {
+                            log::warn!("vehicles: {bus} ({paint}) as {fp}: {e}")
+                        } else {
+                            log::debug!("vehicles: {bus} ({paint}) as {fp}: {e}")
+                        }
+                    }
                     Wanted::Pending(..) => {}
                 }
                 self.set(&fp, w);
@@ -412,11 +469,9 @@ impl Viewer {
             return Wanted::Mounted(p);
         }
         // this machine's own copy, if it is that bus file for file
-        match local_copy(root, fp, bus, paint) {
-            Ok(path) => return Wanted::Local(path),
-            Err(why) => log::info!(
-                "vehicles: {bus} ({paint}): {why}; asking the host for it by its content"
-            ),
+        let asked = (fp.to_string(), bus.to_string(), paint.to_string());
+        if let Ok(path) = self.not_ours(asked, || local_copy(root, fp, bus, paint)) {
+            return Wanted::Local(path);
         }
         // the host itself (a server): nobody to ask - its player is most likely still sending
         // it here; waited for as a joining game's question is (`wait_for`)

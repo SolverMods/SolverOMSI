@@ -150,6 +150,9 @@ pub struct RemoteVehicle {
     made_gen: u64,
     /// Was its bus here already when it was made? A box made so is not made again for it.
     made_ready: bool,
+    /// Was its bus given up for now (`mods::vehicles::hopeless`) when it was made? A box made
+    /// before that is made again once it is, as the bus that stands in then.
+    made_hopeless: bool,
     /// A box made while its bus was being read off the frame (`remote_load`): the count of
     /// buses read then, and that bus (file, paint). It is made again when a bus is done and
     /// its own is among them, or its turn to be read has come (`remote_load::due`).
@@ -1099,6 +1102,7 @@ fn new_remote(
     clock: Option<&omsi_sim::SimClock>,
 ) -> Option<RemoteVehicle> {
     let made_ready = crate::mods::vehicles::ready(&pose.content);
+    let made_hopeless = crate::mods::vehicles::hopeless(&pose.content);
     let t0 = Instant::now();
     let read_before = crate::remote_load::generation();
     let RemoteType {
@@ -1225,6 +1229,7 @@ fn new_remote(
         read_failed,
         made_gen: omsi_cfg::content_generation(),
         made_ready,
+        made_hopeless,
         made_reading,
         last: pose.clone(),
         made_as: (pose.bus.clone(), pose.paint.clone(), pose.content.clone()),
@@ -2042,12 +2047,13 @@ pub fn tick_receive(
         .collect();
     poses.sort_by_key(|p| omsi_net::is_parked(p.id));
     for pose in poses {
-        // (a bus another stands in for is still asked for, in the background, when it is time
-        // - the one standing in is not made again each time: only once theirs is here)
+        // (a bus another, or a box, stands in for is still asked for, in the background, when
+        // it is time - what stands in is not made again each time: only once theirs is here, or
+        // is given up. A box made again every few seconds took 30 to 60 ms of a frame)
         if game
             .remotes
             .get(&pose.id)
-            .is_some_and(|rv| rv.fallback && rv.read_failed.is_none())
+            .is_some_and(|rv| (rv.fallback || rv.stand_in) && rv.read_failed.is_none())
             && omsi_net::is_fingerprint(&pose.content)
             && crate::mods::vehicles::retry_due(&pose.content)
         {
@@ -2070,9 +2076,8 @@ pub fn tick_receive(
                     || rv.made_as.1 != pose.paint
                     || rv.made_as.2 != pose.content
                     || rv.stand_in && rv.made_gen != omsi_cfg::content_generation()
-                    // (a bus that could not be had, when it is time to ask again: else only
-                    // another bus coming asked for it once more, and the box stayed)
-                    || rv.stand_in && crate::mods::vehicles::retry_due(&pose.content)
+                    // (a box whose bus is not waited for any more: another bus stands in for it)
+                    || rv.stand_in && !rv.made_hopeless && crate::mods::vehicles::hopeless(&pose.content)
                     // (a box while its bus is here already: made as a box in the moment
                     // between the bus's mount and the fetch saying it is done)
                     || rv.stand_in && !rv.made_ready && crate::mods::vehicles::ready(&pose.content)
