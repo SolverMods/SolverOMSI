@@ -17,6 +17,8 @@ and mods of your own copy of **OMSI 2** (the game itself is not included).
   other player sees the figure you chose if they have SolverOMSI too.
 - **Its own look**: a black and yellow launcher, game menu and loading screen with the Absolute
   Solver's sign.
+- **Its own Discord status**: the SolverOMSI logo, and a small picture that tells whether you are on
+  time, late, early, paused or taking photos.
 - **Its own updates**: the program looks for new versions in this repository only.
 
 The models of J and V are not in this repository. The game reads them from `Humans/J_MurderDrones` and

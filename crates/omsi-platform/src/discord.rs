@@ -1,4 +1,8 @@
 //! Discord Rich Presence over the local Discord IPC connection.
+//!
+//! The pictures are those of SolverOMSI's Discord application (Rich Presence, Art Assets):
+//! `solveromsi`, the logo (`assets/icons/app/solveromsi.png`), and the small ones in its corner,
+//! `menu`, `driving`, `ontime`, `late`, `early`, `paused` and `camera`.
 
 use omsi_launcher_lib::i18n::{tr, trf};
 use std::io::{self, Read, Write};
@@ -8,9 +12,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_APP_ID: &str = "1568733650634145792";
-const WEBSITE: &str = "https://openomsi.org/";
-const COMMUNITY: &str = "https://discord.gg/openomsi";
+pub const DEFAULT_APP_ID: &str = "1567674860291887297";
+const LOGO: &str = "solveromsi";
+const WEBSITE: &str = "https://github.com/SolverMods";
+/// Seconds off the timetable that still count as on time (as the game's own colours of it).
+const ON_TIME: f32 = 59.0;
 const MAX_FRAME: usize = 64 * 1024;
 #[cfg(not(test))]
 const POLL: Duration = Duration::from_millis(100);
@@ -98,8 +104,18 @@ impl Show {
     }
 }
 
+/// What the game is doing, for the small picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Doing {
+    #[default]
+    Driving,
+    Paused,
+    Photo,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Game<'a> {
+    pub doing: Doing,
     pub map: Option<&'a str>,
     pub bus: Option<(&'a str, &'a str)>,
     pub duty: Option<(&'a str, &'a str)>,
@@ -205,18 +221,24 @@ impl Presence {
         if let (true, Some((_, full))) = (show.bus, bus) {
             large_text.push_str(&format!(" | {full}"));
         }
-        let small = if multiplayer {
-            ("online", tr("Multiplayer"))
-        } else if bus.is_some() {
-            ("bus", tr("Driving"))
-        } else {
-            ("walk", tr("On foot"))
+        let small = match (game.doing, bus, next_stop) {
+            (Doing::Photo, ..) => Some(("camera", tr("Photo mode"))),
+            (Doing::Paused, ..) => Some(("paused", tr("Paused"))),
+            (Doing::Driving, None, _) => None,
+            (Doing::Driving, Some(_), None) => Some(("driving", tr("Driving"))),
+            (Doing::Driving, Some(_), Some((_, delay))) if delay.abs() <= ON_TIME => {
+                Some(("ontime", tr("On time")))
+            }
+            (Doing::Driving, Some(_), Some((_, delay))) => Some((
+                if delay > 0.0 { "late" } else { "early" },
+                format!("{}: {}", tr("Delay"), delay_text(delay)),
+            )),
         };
         Some(Self {
             details: details.join(" | "),
             state: state.join(" | "),
             large_text,
-            small: Some(small),
+            small,
             party,
             buttons: buttons(show.buttons),
         })
@@ -232,6 +254,7 @@ impl Presence {
             details: tr("In launcher"),
             state: tr("Preparing a drive"),
             large_text: omsi_cfg::brand::NAME.into(),
+            small: Some(("menu", tr("In launcher"))),
             buttons: buttons(show_buttons),
             ..Default::default()
         })
@@ -242,10 +265,7 @@ fn buttons(shown: bool) -> Vec<(String, &'static str)> {
     if !shown {
         return Vec::new();
     }
-    vec![
-        (tr("Get openOMSI"), WEBSITE),
-        (tr("Join the Discord"), COMMUNITY),
-    ]
+    vec![("SolverMods (GitHub)".into(), WEBSITE)]
 }
 
 fn delay_text(delay: f32) -> String {
@@ -539,7 +559,7 @@ fn activity(presence: &Presence, started: u64, full: bool) -> serde_json::Value 
         }
     }
     if full {
-        let mut assets = serde_json::json!({ "large_image": "logo", "large_text": presence.large_text.chars().take(120).collect::<String>() });
+        let mut assets = serde_json::json!({ "large_image": LOGO, "large_text": presence.large_text.chars().take(120).collect::<String>() });
         if let Some((image, text)) = &presence.small {
             assets["small_image"] = serde_json::json!(image);
             assets["small_text"] = serde_json::json!(text.chars().take(120).collect::<String>());
@@ -864,9 +884,9 @@ mod tests {
         assert_eq!(p.details, "Map | Line 5");
         assert_eq!(p.state, "Bus | Tour 2");
         assert_eq!(p.large_text, "SolverOMSI | Map | Full bus name");
-        assert_eq!(p.small, Some(("online", "Multiplayer".into())));
+        assert_eq!(p.small, Some(("driving", "Driving".into())));
         assert_eq!(p.party, Some((party_id(7), 3, 16)));
-        assert_eq!(p.buttons.len(), 2);
+        assert_eq!(p.buttons.len(), 1);
         let walk = Presence::for_game(
             &Game {
                 map: Some("Map"),
@@ -876,8 +896,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(walk.state, "On foot");
-        assert_eq!(walk.small, Some(("walk", "On foot".into())));
+        assert_eq!(walk.small, None);
         assert_eq!(walk.party, None);
+    }
+
+    #[test]
+    fn the_small_picture_tells_what_the_game_is_doing() {
+        omsi_launcher_lib::i18n::pin_language("ENG");
+        let small = |doing, delay, stop| {
+            let game = Game {
+                doing,
+                map: Some("Map"),
+                bus: Some(("Bus", "Full bus name")),
+                duty: Some(("5", "2")),
+                next_stop: Some(("Hauptbahnhof", delay)),
+                ..Default::default()
+            };
+            let show = Show {
+                stop,
+                ..Default::default()
+            };
+            Presence::for_game(&game, show).unwrap().small.unwrap()
+        };
+        let driving = Doing::Driving;
+        assert_eq!(small(driving, 0.0, true), ("ontime", "On time".into()));
+        assert_eq!(small(driving, -59.0, true).0, "ontime");
+        assert_eq!(small(driving, 125.0, true), ("late", "Delay: +2:05".into()));
+        assert_eq!(small(driving, -80.0, true), ("early", "Delay: -1:20".into()));
+        // (the delay is part of what "the next stop and the delay" hides)
+        assert_eq!(small(driving, 125.0, false), ("driving", "Driving".into()));
+        assert_eq!(small(Doing::Paused, 125.0, true), ("paused", "Paused".into()));
+        assert_eq!(small(Doing::Photo, 0.0, true), ("camera", "Photo mode".into()));
     }
 
     #[test]
@@ -889,6 +938,7 @@ mod tests {
             duty: Some(("5", "2")),
             next_stop: Some(("Hauptbahnhof", 83.0)),
             players: Some((7, 3, 16)),
+            ..Default::default()
         };
         let all = Presence::for_game(&game, Show::default()).unwrap();
         assert_eq!(all.state, "Next stop: Hauptbahnhof (+1:23)");
@@ -914,7 +964,7 @@ mod tests {
         assert_eq!(hidden.details, "");
         assert_eq!(hidden.state, "Driving");
         assert_eq!(hidden.large_text, "SolverOMSI");
-        assert_eq!(hidden.small, Some(("bus", "Driving".into())));
+        assert_eq!(hidden.small, Some(("driving", "Driving".into())));
         assert_eq!(hidden.party, None);
         assert!(hidden.buttons.is_empty());
         let a = activity(&hidden, 1, true);
@@ -1088,7 +1138,7 @@ mod tests {
         assert_eq!(first_json["args"]["activity"]["details"], "Bus | Map");
         assert_eq!(
             first_json["args"]["activity"]["assets"]["large_image"],
-            "logo"
+            LOGO
         );
         let error = serde_json::json!({ "evt": "ERROR", "nonce": first_json["nonce"], "data": { "code": 400, "message": "unknown asset" } });
         write_frame(&mut peer_one, 1, error.to_string().as_bytes()).unwrap();
@@ -1194,7 +1244,7 @@ mod tests {
         let a = activity(&p, 1234, true);
         assert_eq!(a["details"].as_str().unwrap().chars().count(), 120);
         assert_eq!(a["timestamps"]["start"], 1234);
-        assert_eq!(a["assets"]["large_image"], "logo");
+        assert_eq!(a["assets"]["large_image"], LOGO);
         assert_eq!(a["assets"]["small_image"], "bus");
         assert_eq!(a["party"]["size"], serde_json::json!([2, 8]));
         assert_eq!(a["party"]["id"], "abc");
@@ -1213,7 +1263,8 @@ mod tests {
         omsi_launcher_lib::i18n::pin_language("ENG");
         let idle = Presence::for_launcher(true, false, false, true).unwrap();
         assert_eq!(idle.details, "In launcher");
-        assert_eq!(idle.buttons.len(), 2);
+        assert_eq!(idle.small, Some(("menu", "In launcher".into())));
+        assert_eq!(idle.buttons.len(), 1);
         assert!(
             Presence::for_launcher(true, false, false, false)
                 .unwrap()
@@ -1333,6 +1384,6 @@ mod tests {
 
     #[test]
     fn empty_application_id_uses_the_project_application() {
-        assert_eq!(DEFAULT_APP_ID, "1568733650634145792");
+        assert_eq!(DEFAULT_APP_ID, "1567674860291887297");
     }
 }

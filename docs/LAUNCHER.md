@@ -618,7 +618,7 @@ OMSI's own options.
 | Language (`language`) | the interface's language | English |
 | Translate the remaining texts automatically (`machine_translation`) | offline, downloads 620 MB once | off |
 | The launcher rests while a game runs (`launcher_rest`) | gives the graphics card to the game | on |
-| Discord Rich Presence (`discord_status`) | your status in Discord (Discord must run on this computer) | off |
+| Discord Rich Presence (`discord_status`) | your status in Discord with the SolverOMSI logo; its small picture tells whether you drive, are on time, late or early, paused or in the photo mode (Discord must run on this computer) | off |
 | Discord: the map / bus / line / next stop / multiplayer / buttons | what Discord shows | on |
 | Disable plugins (`disable_plugins`) | next game without Lua or OMSI plugins | on (new installs) |
 | Game interface size (`ui_scale`) | 50–200 % | 100 % |

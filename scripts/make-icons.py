@@ -127,6 +127,7 @@ box = lambda px: "0 0 1024 1024"
 jobs = [(f"tile-{n}", tile(n), n, n, TMP / f"tile-{n}.out.png", ()) for n in (16, 20, 24, 32, 48, 64, 128, 256, 512)]
 jobs += [(f"mac-{n}", mac.replace('width="1024" height="1024"', f'width="{n}" height="{n}"', 1), n, n, TMP / f"mac-{n}.out.png", ()) for n in (32, 64, 128, 256, 512, 1024)]
 jobs += [("app-logo", svg(360, 360, body("solveromsi"), "0 0 1024 1024"), 360, 360, UI / "app-logo.png", ()),
+         ("discord", svg(1024, 1024, body("solveromsi-square"), "0 0 1024 1024"), 1024, 1024, APP / "solveromsi.png", ()),  # its name is its key in the Discord application
          ("spinner", spinner(), 1024, 1024, LOADING / "mark.png", ()),
          ("hero", svg(2400, round(2 * hero_h), hero, f"0 0 1200 {hero_h}"), 2400, round(2 * hero_h), LOADING / "wordmark.png", ()),
          ("sidebar", svg(328, 628, re.sub(r"^<svg[^>]*>|</svg>\s*$", "", sidebar), "0 0 164 314"), 328, 628, APP / "installer-sidebar.bmp", ("-pix_fmt", "bgr24")),

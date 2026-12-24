@@ -44,6 +44,13 @@ impl App {
                         Some((stop.name.as_str(), p.vehicle.host.tt_delay as f32))
                     });
                     let game = crate::discord::Game {
+                        doing: if self.photo.is_some() {
+                            crate::discord::Doing::Photo
+                        } else if self.paused {
+                            crate::discord::Doing::Paused
+                        } else {
+                            crate::discord::Doing::Driving
+                        },
                         map: self.world.as_ref().map(|w| w.global.name.as_str()),
                         bus: bus
                             .as_ref()
