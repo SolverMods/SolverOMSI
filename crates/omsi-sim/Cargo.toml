@@ -26,6 +26,8 @@ hashbrown.workspace = true
 rayon.workspace = true
 parking_lot = { workspace = true }
 arc-swap.workspace = true
+# (character.json and clips.json of a character with a full skeleton)
+serde_json.workspace = true
 
 [dev-dependencies]
 # (the tests and examples read pictures with the game's decoder, see `image_decode`)

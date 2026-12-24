@@ -140,12 +140,33 @@ fn grade(name: &str, forced: Option<&str>) -> u8 {
     }
 }
 
+/// Whether a variable is called after a switch ("Lichtschalter", "Schulfahrschalter"), which has
+/// the gear lever's "schalt" in it and nothing else of one.
+fn a_switch(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("schalter") && !["gang", "getriebe", "antrieb", "gear"].iter().any(|w| n.contains(w))
+}
+
+/// Whether a variable is called after a button of an automatic's gearbox, which a character's hand
+/// would go to at every change of its gear: nothing but a "gang" speaks for a lever (cockpit_gangR),
+/// or it is one gear's own (cockpit_GearR_anim).
+fn a_gear_button(name: &str) -> bool {
+    let n = name.to_lowercase();
+    if STRONG.iter().any(|w| n.contains(w)) {
+        return false;
+    }
+    let one_gear = |s: &str| s.strip_prefix("gear").is_some_and(|g| matches!(g.as_bytes(), [b'r' | b'n' | b'd' | b'0'..=b'9']));
+    n.split(|c: char| !c.is_ascii_alphanumeric()).any(one_gear) || (has_weak_gang_hint(&n) && !WEAK.iter().any(|w| n.contains(w)))
+}
+
 /// The gear lever of a manual bus: the mesh near the seat that a gear/shift variable animates
 /// (or, failing that, one whose file name says it is a gear lever), the one best named and
 /// nearest winning. `OMSI_DRIVER_SHIFTER=<part of a variable or file name>` forces the pick.
 /// The hand that works it is the one on the lever's side of the seat (the lever stands right
 /// of a left-hand-drive driver and left of a right-hand-drive one).
-pub(super) fn find_shifter(v: &impl DriverCar, hip: Vec3, heading: f32) -> Option<Shifter> {
+/// `closely`: a switch is not taken for one (a character's hand would lie on the light switch at
+/// every stop; ordinary drivers are left as they always were).
+pub(super) fn find_shifter(v: &impl DriverCar, hip: Vec3, heading: f32, closely: bool) -> Option<Shifter> {
     let forced = omsi_cfg::flags::OMSI_DRIVER_SHIFTER
         .var()
         .map(|s| s.trim().to_lowercase())
@@ -154,7 +175,7 @@ pub(super) fn find_shifter(v: &impl DriverCar, hip: Vec3, heading: f32) -> Optio
     if matches!(forced.as_deref(), Some("off") | Some("none") | Some("0")) {
         return None;
     }
-    let grade = |name: &str| grade(name, forced.as_deref());
+    let grade = |name: &str| if closely && forced.is_none() && (a_switch(name) || a_gear_button(name)) { 0 } else { grade(name, forced.as_deref()) };
     let positions_of = |i: usize| -> Vec<Vec3> {
         let vm = &v.ty().meshes[i];
         let have: &[Vec3] = &vm.data.positions;
@@ -241,21 +262,33 @@ pub(super) fn find_shifter(v: &impl DriverCar, hip: Vec3, heading: f32) -> Optio
 
 /// The steering wheel: the mesh turned by `Axle_Steering_*` with the largest factor (a
 /// road wheel turns by the steering angle itself, a steering wheel by 15-20 times it) that
-/// lies within arm's reach of the seat.
-pub(super) fn find_wheel(v: &impl DriverCar, hip: Vec3) -> Option<Wheel> {
+/// lies within arm's reach of the seat. For a character (`named`), where there is none, also one
+/// turned by the bus's own steering wheel angle in degrees (the MAN New Lion's City's), and one that
+/// only the animation of the whole dashboard puts within reach (that of a longer bus in a shorter
+/// one: the Urbino 9's stands 2 m before its seat in the file).
+pub(super) fn find_wheel(v: &impl DriverCar, hip: Vec3, named: bool) -> Option<Wheel> {
+    let road = |var: &str, factor: f32| var.starts_with("axle_steering") && factor.abs() >= 200.0;
+    let own = |var: &str, factor: f32| var == "lenkwinkel" && (0.5..2.0).contains(&factor.abs());
+    let found = wheel_by(v, hip, false, road);
+    if !named || found.is_some() {
+        return found;
+    }
+    wheel_by(v, hip, false, own).or_else(|| wheel_by(v, hip, true, road)).or_else(|| wheel_by(v, hip, true, own))
+}
+
+/// `posed`: where the animations have it now, not where the file has it.
+fn wheel_by(v: &impl DriverCar, hip: Vec3, posed: bool, turns: impl Fn(&str, f32) -> bool) -> Option<Wheel> {
+    let now = |i: usize| v.mesh_transform(i).filter(|_| posed).unwrap_or(Mat4::IDENTITY);
     let mut best: Option<(f32, usize, usize, Mat4, String, f32)> = None;
     for (i, vm) in v.ty().meshes.iter().enumerate() {
         let def = &v.ty().model.meshes[vm.def_index];
         for (j, a) in def.animations.iter().enumerate() {
-            if !a.variable.to_ascii_lowercase().starts_with("axle_steering")
-                || a.factor.abs() < 200.0
-                || a.kind != Some(omsi_model::AnimKind::Rot)
-            {
+            if !turns(&a.variable.to_ascii_lowercase(), a.factor) || a.kind != Some(omsi_model::AnimKind::Rot) {
                 continue;
             }
             let origin = omsi_sim::anim::origin_matrix(&a.origins, vm.pivot);
             let c = origin.transform_point3(Vec3::ZERO);
-            if (c - hip).length() > 1.2 {
+            if (now(i).transform_point3(c) - hip).length() > 1.2 {
                 continue;
             }
             if best.as_ref().map(|b| a.factor.abs() > b.0).unwrap_or(true) {
@@ -272,8 +305,9 @@ pub(super) fn find_wheel(v: &impl DriverCar, hip: Vec3) -> Option<Wheel> {
     // axis came out pointing down and the hands held the air under the rim); a wheel that
     // lies anywhere near flat faces up
     let shoulders = hip + Vec3::Z * 0.5;
-    if (axis.z.abs() > 0.4 && axis.z < 0.0)
-        || (axis.z.abs() <= 0.4 && axis.dot(shoulders - centre) < 0.0)
+    let (seen, at) = (now(mesh).transform_vector3(axis), now(mesh).transform_point3(centre));
+    if (seen.z.abs() > 0.4 && seen.z < 0.0)
+        || (seen.z.abs() <= 0.4 && seen.dot(shoulders - at) < 0.0)
     {
         axis = -axis;
     }
@@ -358,8 +392,25 @@ pub(super) fn find_wheel(v: &impl DriverCar, hip: Vec3) -> Option<Wheel> {
 
 #[cfg(test)]
 mod grade_tests {
-    use super::{grade, lever_file};
+    use super::{a_switch, grade, lever_file, a_gear_button};
     use std::path::Path;
+
+    #[test]
+    fn a_switch_is_no_gear_lever_for_a_character() {
+        for n in ["vdv_lichtschalter_rot_mode", "cp_schalter_kinderwagen_sw", "nothahn_schalter", "schulfahrschalter_sw", "cp_Schalter_Dachlukensteuereinheit2_sw", "vdv_multilichtschalter_anim"] {
+            // (an ordinary driver takes every one of them for one, as ever)
+            assert!(a_switch(n) && grade(n, None) == 1, "{n}");
+        }
+        for n in ["antrieb_shifter_posy", "Gear_selector", "schalthebel", "Schaltung_x", "gangschalter", "antrieb_schalter"] {
+            assert!(!a_switch(n), "{n}");
+        }
+        for n in ["cockpit_gangR", "cockpit_gangN", "cockpit_gangD", "cockpit_gang1", "cockpit_GearR_anim", "gear1"] {
+            assert!(a_gear_button(n) && grade(n, None) == 1, "{n}");
+        }
+        for n in ["ganghebel_x", "gang_gear", "antrieb_gang", "Schalthebel_gang", "Gear_selector", "gearshift_x", "Gear"] {
+            assert!(!a_gear_button(n), "{n}");
+        }
+    }
 
     #[test]
     fn a_gear_lever_is_told_from_the_switches_beside_it() {

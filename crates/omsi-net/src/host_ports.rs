@@ -8,6 +8,15 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod windows;
 
+/// The address the sockets are bound to: every one of this computer's, or with `J_LAN_LOCAL` (two
+/// games of a test beside each other) only the one nobody else reaches.
+pub(super) fn own_address() -> std::net::Ipv4Addr {
+    match std::env::var_os("J_LAN_LOCAL").is_some() {
+        true => std::net::Ipv4Addr::LOCALHOST,
+        false => std::net::Ipv4Addr::UNSPECIFIED,
+    }
+}
+
 pub(super) fn bind(port: u16) -> io::Result<(UdpSocket, Option<TcpListener>)> {
     if omsi_cfg::flags::OMSI_NO_LAN_MODS.is_set() {
         return Ok((udp_socket(port)?, None));

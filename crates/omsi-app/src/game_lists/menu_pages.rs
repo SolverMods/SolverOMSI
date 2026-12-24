@@ -70,6 +70,7 @@ pub(super) fn options_pages(app: &App) -> Vec<Page> {
     let mode = session_mode(app);
     let shown = |key: &str| shown_in_mode(mode, key);
     let game: Vec<(String, String)> = vec![
+        pick("player_figure", "Character", "Who drives your bus and walks about for you; changes at once. The other players see the same one if they have its files too"),
         switch_row(app, "navigator", "Navigator", "Enables/Disables the Minimap"),
         switch_row(app, "nav_ai", "AI vehicles on the map", "Shows/hides the other (AI) vehicles on the Minimap and the city map"),
         switch_row(app, "nav_ai_cars", "Cars on the map too", "Off: only the traffic's buses and trolleybuses are shown on the maps, not the cars").filter(|_| s.nav_ai),

@@ -66,6 +66,9 @@ impl App {
         if let Some(mut tv) = q.trolley_view.take() {
             tv.release(r, scene);
         }
+        if let Some(d) = q.driver.take() {
+            d.release(&w, r, scene);
+        }
         if let (Some(a), Some(mut ss)) = (self.sound.audio.as_ref(), q.sounds) {
             ss.stop_all(a);
         }

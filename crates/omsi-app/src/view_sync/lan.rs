@@ -45,6 +45,8 @@ pub(crate) struct LanView {
     budget: omsi_lan::others::Budget,
     pub(crate) fps: f32,
     pub(crate) others_detail: bool,
+    /// The time (s) the vehicles have been driven on by so far.
+    driven: f64,
 }
 
 impl LanView {
@@ -61,6 +63,15 @@ impl LanView {
             release(renderer, scene, world, audio, remote);
         }
         self.prefetching = None;
+    }
+
+    /// Who of the other players speaks and how loud (0 … 1): their drivers' lips move.
+    pub(crate) fn hear(&mut self, loud: impl Fn(u32) -> Option<f32>) {
+        for (id, v) in &mut self.remotes {
+            if let Some(d) = &mut v.driver {
+                d.talking = loud(*id);
+            }
+        }
     }
 
     /// The figure player `id` is drawn as: the one at their wheel, which their avatar on
@@ -162,6 +173,7 @@ pub(crate) fn apply_lan(
     // draw them like AI traffic
     let struggling = view.budget.step(view.fps);
     let enabled = view.others_detail;
+    view.driven += dt as f64;
     for (id, rv) in game.remotes.iter_mut() {
         let Some(v) = view.remotes.get_mut(id) else {
             continue;
@@ -193,9 +205,13 @@ pub(crate) fn apply_lan(
             // (#2538) Allocate a new driver figure only when the figure identity changes,
             // reusing the retained figure across detail transitions.
             v.driver_for = Some(rv.last.figure.clone());
-            if let Some(mut d) = v.driver.take() {
-                d.hide(r, scene);
+            if let Some(d) = v.driver.take() {
+                d.release(w, r, scene);
             }
+            log::info!(
+                "LAN: player {id} is drawn as {}",
+                crate::driver::own::said(&w.root, &rv.last.figure)
+            );
             // their own figure at the wheel (a figure picked by their id otherwise)
             v.driver = crate::driver::DriverFigure::new_named(
                 w,
@@ -208,6 +224,7 @@ pub(crate) fn apply_lan(
         }
         if !reduced {
             if let Some(d) = v.driver.as_mut() {
+                (d.eye, d.moment) = (frame.listener, crate::driver::Moment::At(view.driven));
                 d.update(
                     r,
                     scene,
@@ -286,8 +303,8 @@ fn release(
             sounds.stop_all(a);
         }
     }
-    if let Some(mut d) = v.driver {
-        d.hide(r, scene);
+    if let Some(d) = v.driver {
+        d.release(world, r, scene);
     }
     world.release_vehicle(r, scene, v.render);
     freetex::release(r, scene, v.pixels);

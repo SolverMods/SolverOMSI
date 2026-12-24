@@ -84,6 +84,12 @@ fn relaunch(safe: bool) -> bool {
     }
 }
 
+/// Whether the player lets the launcher install updates by itself (`update_auto`).
+fn updates_itself() -> bool {
+    let text = std::fs::read_to_string(omsi_launcher_lib::data_dir().join("settings.cfg")).ok();
+    omsi_launcher_lib::settings_from_text(text.as_deref())["update_auto"] == true
+}
+
 /// Heal this version: true when another start took this one's place (the caller ends).
 pub fn run(reason: &str, mode: Mode) -> bool {
     let version = updater::current_version().to_string();
@@ -94,9 +100,13 @@ pub fn run(reason: &str, mode: Mode) -> bool {
         .filter(|(v, _)| *v == version)
         .map(|(_, why)| why.clone());
     crate::note(&format!("healing {version} ({mode:?}): {reason}"));
+    // (a build of one's own: with the automatic updates off the official program is never put in its
+    // place unasked - what is left is the safe mode)
+    let may_replace = updates_itself();
     // 1. a newer release (its program passes its self-test, or it is not installed); the
     // version left behind is broken here, and never gone back to
-    match recovery::rescue_update() {
+    let newer = if may_replace { recovery::rescue_update() } else { Ok(None) };
+    match newer {
         Ok(Some(r)) => {
             recovery::mark_bad(&version);
             show(&match &listed {
@@ -117,7 +127,7 @@ pub fn run(reason: &str, mode: Mode) -> bool {
         Err(e) => crate::note(&format!("the newer release could not be installed: {e:#}")),
     }
     // 2. the version before the last update, kept for this
-    if let Ok(place) = updater::install_place() {
+    if let Some(place) = updater::install_place().ok().filter(|_| may_replace) {
         if recovery::previous_version(&place).is_some_and(|prev| !recovery::is_bad(&prev)) {
             match recovery::rollback(&place) {
                 Ok(prev) => {

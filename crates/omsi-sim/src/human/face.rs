@@ -283,6 +283,13 @@ impl Face {
         f
     }
 
+    /// The same face with this resting mood (-1 a set, unhappy mouth … 1 a smile) in place of
+    /// the one its seed gave it.
+    pub fn with_mood(mut self, mood: f32) -> Face {
+        self.mood = mood.clamp(-1.0, 1.0);
+        self
+    }
+
     fn rand(&mut self) -> f32 {
         let mut x = self.rng;
         x ^= x >> 12;

@@ -19,7 +19,7 @@ impl Pose {
         let d = |deg: f32| deg.to_radians();
         let walk = self.walk;
         let speed = self.speed.max(0.08);
-        let beta = stance_fraction(speed);
+        let beta = stance_fraction(rig, speed);
         let ph = self.phase * TAU;
         let sit = self.sit;
         let s_ease = smoothstep(0.0, 1.0, sit);
@@ -28,8 +28,15 @@ impl Pose {
         let s_down = smoothstep(0.2, 1.0, sit);
         let bump = (PI * sit).sin().max(0.0);
         let breath = self.breath.sin();
-        let intensity = ((speed - 0.15) / 1.1).clamp(0.0, 1.0) * walk;
         let still = 1.0 - walk;
+        // (what a character with a gait of her own does with her body on the way she adds herself)
+        let own = rig.gait.is_some();
+        let (walk_body, run) = if own {
+            (0.0, 0.0)
+        } else {
+            (walk, run_factor(self.speed))
+        };
+        let intensity = ((speed - 0.15) / 1.1).clamp(0.0, 1.0) * walk_body;
 
         // --- feet targets (model frame): ankle positions, foot yaw and pitch ---
         let (mut ankle_t, mut foot_rot, toe_bend, foot_fwd, foot_yaw, swing, swing_floor) =
@@ -40,7 +47,6 @@ impl Pose {
         // towards the leg that carries the weight, dipping on the swinging side
         let lat_walk = -0.022 * rig.scale * sway.min(1.3) * (ph - 0.25).sin() * intensity;
         let lat_idle = self.shift * still * (1.0 - s_ease);
-        let run = run_factor(self.speed);
         // (each person bounces, swings the arms and leans walking in a way of their own)
         let bob = -0.018
             * rig.scale
@@ -48,7 +54,7 @@ impl Pose {
             * (1.0 + 1.8 * run)
             * (1.0 + 0.3 * self.style[1])
             * (0.5 + 0.5 * (2.0 * ph - 0.35).cos());
-        let lean_acc = (self.accel * 1.8).clamp(-6.0, 7.0) * walk;
+        let lean_acc = (self.accel * 1.8).clamp(-6.0, 7.0) * walk_body;
         let pelvis_roll = d(3.5) * sway * intensity * (ph - 0.35).sin()
             - d(2.2) * (self.shift / (0.03 * rig.scale)) * still * (1.0 - s_ease);
         // the hip of the leg in front leads (about z, counter-clockwise positive)
@@ -79,19 +85,22 @@ impl Pose {
         };
         // a driver sits up, leaning towards the wheel
         let grip_lean =
-            d(16.0 + self.grip_extra.clamp(0.0, 30.0)) * smoothstep(0.0, 1.0, self.grip);
+            d(rig.gait.map_or(16.0, |g| g.wheel_lean) + self.grip_extra.clamp(0.0, 30.0))
+                * smoothstep(0.0, 1.0, self.grip);
         // forward tilt walking, backwards on a seat
-        let pelvis_tilt =
-            d(2.0) * walk + d(11.0) * run - d(12.0) * s_ease + reach_lean * 0.5 + grip_lean * 0.7;
+        let pelvis_tilt = d(2.0) * walk_body + d(11.0) * run - d(12.0) * s_ease
+            + reach_lean * 0.5
+            + grip_lean * 0.7;
         // swaying with the bus: the body goes with the pull (forwards when it brakes, outwards
         // in a bend), less when holding on or sitting
         let lean_bus = self.lean * (1.0 - 0.4 * self.hold) * (1.0 - 0.4 * s_ease);
         let bus_shift = Vec3::new(lean_bus.x * 0.012, lean_bus.y * 0.012, 0.0) * (1.0 - s_ease);
-        let stand_z = rig.pelvis.z - 0.004 * rig.scale - 0.012 * walk - 0.035 * rig.scale * run
-            + 0.002 * breath * still;
+        let stand_z =
+            rig.pelvis.z - 0.004 * rig.scale - 0.012 * walk_body - 0.035 * rig.scale * run
+                + 0.002 * breath * still;
         let stand_c = Vec3::new(
             lat_walk + lat_idle,
-            rig.pelvis.y + 0.02 * walk,
+            rig.pelvis.y + 0.02 * walk_body,
             stand_z + bob + self.body_floor,
         ) + bus_shift;
         // `self.seat` puts the pelvis a fixed distance (`SEAT_FRONT` in humans.rs) in
@@ -101,11 +110,7 @@ impl Pose {
         // legs naturally put it instead of at the average distance - on a long bench with
         // no footwell to hide a mismatch in, a longer-legged rig forced to the average
         // distance bent its knee enough to poke through the seat ahead.
-        let seated_c = self.seat_pelvis.unwrap_or(Vec3::new(
-            self.seat.x,
-            -rig.seat_front() + 0.03,
-            self.seat.z + rig.seat_lift,
-        ));
+        let seated_c = self.seated_pelvis(rig);
         let mut pc = Vec3::new(
             stand_c.x + (seated_c.x - stand_c.x) * s_back,
             stand_c.y + (seated_c.y - stand_c.y) * s_back,
@@ -119,7 +124,8 @@ impl Pose {
             * Quat::from_rotation_x(-pelvis_tilt);
         let reach_max = (rig.thigh + rig.shin) * 0.997;
         let mut need = 0.0f32;
-        if sit < 0.5 {
+        // (and a character with a gait of her own comes down to her feet in her own way)
+        if sit < 0.5 && !own {
             // (a foot in the air need not be reached)
             for side in (0..2).filter(|&k| self.feet[k].planted) {
                 let hip_at = pc + pelvis_q * (rig.hip[side] - rig.pelvis);
@@ -149,13 +155,14 @@ impl Pose {
                 * (1.0 - walk)
                 * (1.0 - self.reach)
             + reach_twist;
-        let trunk_lean = d((3.0 + 2.0 * self.style[3]) * walk + 1.5 * self.style[3] + lean_acc)
-            + d(34.0) * bump
-            + d(12.0 - 4.0) * s_ease
-            + d(0.7) * breath
-            + d(lean_bus.y * 2.4)
-            + reach_lean * 0.6
-            + grip_lean * 0.5;
+        let trunk_lean =
+            d((3.0 + 2.0 * self.style[3]) * walk_body + 1.5 * self.style[3] + lean_acc)
+                + d(34.0) * bump
+                + d(12.0 - 4.0) * s_ease
+                + d(0.7) * breath
+                + d(lean_bus.y * 2.4)
+                + reach_lean * 0.6
+                + grip_lean * 0.5;
         let trunk_side = -pelvis_roll * 0.8 + d(lean_bus.x * 2.4);
         let trunk_q = Quat::from_rotation_z(trunk_yaw)
             * Quat::from_rotation_y(trunk_side)
@@ -199,7 +206,8 @@ impl Pose {
             // the shin hanging down. A floor further down than that (a seat on a podium or
             // over a wheel arch) is not reached by stretching the leg straight at it - the
             // leg ran diagonally through the seat's front - the feet hang above it instead.
-            if sit > 0.5 {
+            // (a character sits down on her own legs, see `solve`)
+            if sit > 0.5 && !own {
                 let flat = Vec3::new(pelvis_fwd.x, pelvis_fwd.y, 0.0).normalize_or(Vec3::Y);
                 let knee_n = hip_at + flat * rig.thigh * 0.95;
                 let hang = knee_n - Vec3::Z * rig.shin * 0.97;
@@ -257,7 +265,8 @@ impl Pose {
             let s_dir = (ankle_at - knee_at).normalize_or(-Vec3::Z);
             posed.hip[side] = hip_at;
             posed.knee[side] = knee_at;
-            posed.ankle[side] = ankle_at;
+            // (a character's pelvis comes down to where the foot is, not to where the leg ends now)
+            posed.ankle[side] = if own { ankle_t[side] } else { ankle_at };
             posed.knee_flex[side] = t_dir.dot(s_dir).clamp(-1.0, 1.0).acos().to_degrees();
             let foot_dir = Vec3::from(foot_rot[side] * Vec3A::Y);
             // toes towards the shin positive
@@ -322,7 +331,13 @@ impl Pose {
             let c0 = rig.wrist[side] - rig.elbow[side];
             let r_upper = bone_rot(a0, Vec3::Y, a1, f1);
             let r_fore = bone_rot(c0, Vec3::Y, c1, f1_fore);
-            let r_hand = self.hand_rot(side, c0, r_fore);
+            let mut r_hand = self.hand_rot(side, c0, r_fore);
+            if self.lap_shift.x > 0.0 && self.grip <= 0.0 {
+                // hands laid on the lap apart: the palms down, the fingers over the knees
+                let w = smoothstep(0.35, 1.0, sit);
+                let hinge0 = c0.normalize_or(Vec3::X).cross(-Vec3::Z).normalize_or(Vec3::Y);
+                r_hand = Mat3A::from_axis_angle(c1, -s * d(85.0) * w) * r_hand * Mat3A::from_axis_angle(hinge0, d(38.0) * w);
+            }
             out_bones[UPPER[side]] = joint_xf(rig.shoulder[side], sh_at, r_upper);
             out_bones[FORE[side]] = joint_xf(rig.elbow[side], el_at, r_fore);
             out_bones[HAND[side]] = joint_xf(rig.wrist[side], wr_at, r_hand);
@@ -341,6 +356,15 @@ impl Pose {
             *self = Pose::new(seed);
         }
         posed
+    }
+
+    /// Where the pelvis is once she sits (model frame; see [`Pose::bones`]).
+    pub(super) fn seated_pelvis(&self, rig: &Rig) -> Vec3 {
+        self.seat_pelvis.unwrap_or(Vec3::new(
+            self.seat.x,
+            -rig.seat_front() + 0.03,
+            self.seat.z + rig.seat_lift,
+        ))
     }
 
     /// Where the feet go this frame (model frame): the ankles, the feet's turn and pitch, the
@@ -365,15 +389,20 @@ impl Pose {
                 // push-off pitch: drawn flat meanwhile, the ankle leapt 7 cm up and forward
                 // the moment the foot left)
                 let pitch = if f.walk && self.gait && u < beta + 0.3 {
-                    stance_pitch(u.min(beta), beta, walk)
+                    stance_pitch(rig, u.min(beta), beta, walk)
                 } else {
                     0.0
                 };
                 toe_bend[side] = (-pitch).max(0.0);
-                (Self::stance_ankle(rig, &f, pitch), f.yaw, pitch)
+                let mut a = Self::stance_ankle(rig, &f, pitch);
+                if let Some(g) = &rig.gait {
+                    a.z += (g.lift * f.peel) as f64;
+                }
+                (a, f.yaw, pitch)
             } else {
                 let t = f.t.clamp(0.0, 1.0);
-                let land_pitch = if f.walk { heel_pitch(walk) } else { 0.0 };
+                let strode = f.walk || rig.gait.is_some() && f.strode;
+                let land_pitch = if strode { heel_pitch(rig, walk) } else { 0.0 };
                 let land = {
                     let g = Foot {
                         pos: DVec3::new(f.to.x, f.to.y, f.land_z),
@@ -382,7 +411,10 @@ impl Pose {
                     };
                     Self::stance_ankle(rig, &g, land_pitch)
                 };
-                let s = smoothstep(0.0, 1.0, t) as f64;
+                let s = smoothstep(0.0, 1.0, t);
+                let s = rig.gait.map_or(s, |g| {
+                    s + (smoothstep(0.2, 0.8, t) - s) * g.snap * (1.0 - f.quick)
+                }) as f64;
                 let mut a = f.from_ankle + (land - f.from_ankle) * s;
                 // up a step the foot rises early, down one it drops late
                 // (blended by the height, not switched: the curve changing mid-swing moved
@@ -393,13 +425,26 @@ impl Pose {
                 let zt = t * (1.0 - up - down)
                     + smoothstep(0.0, 0.55, t) * up
                     + smoothstep(0.35, 1.0, t) * down;
-                let bumpf = (PI * t.powf(0.75)).sin().max(0.0);
+                let bumpf = if rig.gait.is_none() {
+                    (PI * t.powf(0.75)).sin().max(0.0)
+                } else {
+                    let over = if f.strode { peel_time(beta) } else { 0.0 };
+                    // (whatever it had peeled off by when it left)
+                    let late = (f.peel - tip_rise(0.0, over)) * (1.0 - smoothstep(0.0, 0.25, t));
+                    (tip_rise(t, over) + late).max(0.0)
+                };
                 a.z = f.from_ankle.z
                     + (land.z - f.from_ankle.z) * zt as f64
                     + (f.lift * bumpf) as f64;
-                let yaw = f.from_yaw + angle_diff(f.from_yaw, f.to_yaw) * s;
+                // (a character's is counted on, see `Pose::aim`)
+                let round = if rig.gait.is_some() {
+                    f.to_yaw - f.from_yaw
+                } else {
+                    angle_diff(f.from_yaw, f.to_yaw)
+                };
+                let yaw = f.from_yaw + round * s;
                 toe_bend[side] = (-f.from_pitch).max(0.0) * (1.0 - smoothstep(0.0, 0.35, t));
-                if f.walk {
+                if strode {
                     swing[side] = Some((t, f.from_pitch, land_pitch));
                 }
                 swing_floor[side] =
@@ -444,7 +489,10 @@ impl Pose {
         let s_dir = (ankle_at - knee_at).normalize_or(-Vec3::Z);
         let neutral = side_v.cross(s_dir).normalize_or(Vec3::Y);
         let shin_pitch = neutral.z.clamp(-1.0, 1.0).asin().to_degrees();
-        let ankle = -14.0 + 14.0 * smoothstep(0.0, 0.5, t) + 3.0 * smoothstep(0.5, 0.85, t);
+        let ankle = match &rig.gait {
+            Some(g) => g.swing_pitch,
+            None => -14.0 + 14.0 * smoothstep(0.0, 0.5, t) + 3.0 * smoothstep(0.5, 0.85, t),
+        };
         let rel = shin_pitch + ankle;
         let from_w = 1.0 - smoothstep(0.0, 0.3, t);
         let land_w = smoothstep(0.65, 1.0, t);
@@ -486,8 +534,11 @@ impl Pose {
         // seated: hands on the thighs
         let hip_at = posed.hip[side];
         let knee_at = posed.knee[side];
-        let lap = hip_at + (knee_at - hip_at) * 0.55 + Vec3::new(-s * 0.02, 0.0, 0.11 * rig.scale);
-        let lap_pole = pelvis_q * Vec3::new(s * 0.5, -1.0, -0.2);
+        let ls = self.lap_shift;
+        let lap =
+            hip_at + (knee_at - hip_at) * (0.55 + ls.y) + Vec3::new(s * (ls.x - 0.02), 0.0, 0.11 * rig.scale + ls.z);
+        // (hands moved out: the elbows less so, the forearms lie along the thighs)
+        let lap_pole = pelvis_q * Vec3::new(s * if ls.x > 0.0 { 0.2 } else { 0.5 }, -1.0, -0.2);
         let sit_w = smoothstep(0.35, 1.0, sit);
         let mut target = hang_wrist.lerp(lap, sit_w);
         let mut pole = hang_pole.normalize_or(-Vec3::Y).lerp(lap_pole, sit_w);

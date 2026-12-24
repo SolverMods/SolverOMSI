@@ -27,7 +27,14 @@ use std::sync::Arc;
 
 mod animation;
 mod avatars;
-pub(crate) use avatars::{set_hour, speak};
+mod character;
+mod draw;
+mod meter;
+mod track;
+pub(crate) use avatars::{no_sun, set_hour, set_sun, speak};
+pub(crate) use character::{Ask, Camera as CueCamera, Cue, Drawn};
+pub(crate) use draw::Shown;
+use draw::is_character;
 
 /// About how long one person's pose and skinning takes (s), and the work worth a helper
 /// of the pool (see `omsi_cfg::par`).
@@ -76,6 +83,10 @@ pub(crate) struct PeopleView {
     pub(crate) pose_stats: (u32, usize, f64, f64),
     /// Who is posed this frame, per person (kept from frame to frame).
     due: Vec<bool>,
+    /// What the game knows of the walkers it moves itself, by person (see [`Cue`]).
+    cues: HashMap<u32, Cue>,
+    /// Pictures drawn (`draw`).
+    drawn_frame: u32,
     /// The avatar textures whose PBR maps went up already.
     pbr_done: hashbrown::HashSet<PathBuf>,
     /// The avatars' pictures read ahead on the workers (see `avatars::Warm`).
@@ -163,7 +174,8 @@ fn update_avatar_face(
 ) -> (bool, bool, bool) {
     // an avatar's face near the eye: blinks, looks, expressions, the lips
     // (from the camera the picture is drawn from: a face is seen from there)
-    let near = ty.face.is_some() && (p.position - camera).length() < avatars::FACE_DISTANCE;
+    // (a player figure's face is its own at any distance, see `omsi_sim::human::figure`)
+    let near = ty.face.is_some() && (ty.figure.is_some() || (p.position - camera).length() < avatars::FACE_DISTANCE);
     let mut face_now = false;
     if near {
         let face = st.face.get_or_insert_with(|| avatars::FaceView::new(p.id));
@@ -187,6 +199,9 @@ fn update_avatar_face(
             for c in force {
                 w[*c as usize] = 1.0;
             }
+        }
+        if let Some(m) = st.alive.as_ref().and_then(|a| a.mouth()) {
+            w = *m;
         }
         if omsi_cfg::flags::OMSI_DEBUG_FACE.is_set() && (frame_no < 8 || frame_no % 30 == 0) {
             let mut top: Vec<(usize, f32)> = w
@@ -227,6 +242,9 @@ fn check_tpose(frame: &PeopleFrame, states: &[PersonView]) {
     if omsi_cfg::flags::OMSI_CHECK_TPOSE.is_set() {
         for (p, st) in frame.people.iter().zip(states) {
             let [who, pax] = p.debug.clone().unwrap_or_default();
+            if is_character(p, st) {
+                continue;
+            }
             let Some((pos, _)) = st.skins.first() else {
                 log::info!("t-pose? {who}: never skinned");
                 continue;
@@ -264,6 +282,8 @@ impl PeopleView {
             last_speech_cleanup: None,
             pose_stats: (0, 0, 0.0, 0.0),
             due: Vec::new(),
+            cues: HashMap::new(),
+            drawn_frame: 0,
             pbr_done: hashbrown::HashSet::new(),
             warm: avatars::Warm::default(),
             trace: omsi_cfg::flags::OMSI_TRACE_PAX
@@ -376,10 +396,16 @@ impl Humans {
                     position,
                 } => {
                     // (drawn as an avatar of the same kind when the player wants them)
-                    let picked = if view.avatars {
+                    // (never a character of the player's own choice)
+                    let picked = if view.avatars && ty.character.is_none() && ty.figure.is_none() {
                         avatars::pool().and_then(|p| p.pick(id, &ty))
                     } else {
                         None
+                    };
+                    // (two of a figure with a screen for a face, each in a face of its own)
+                    let variant = match ty.figure.is_some() {
+                        true => view.free_look(Arc::as_ptr(&ty) as usize),
+                        false => variant,
                     };
                     // an avatar nobody was drawn with yet: the content's own human until its
                     // pictures are read on a worker, then changed by `late_avatars`
@@ -456,11 +482,16 @@ impl PeopleView {
     /// (`tkey`) dressed alike (`variant`).
     fn retire_meshes(&mut self, id: u32, tkey: usize, variant: usize) {
         let person = self.people.remove(&id);
-        // (an avatar's meshes go to the next person drawn with the same avatar)
-        let (tkey, variant) = match person.as_ref().and_then(|p| p.avatar.as_ref()) {
-            Some(a) => (Arc::as_ptr(a) as usize, 0),
+        // (an avatar's meshes go to the next person drawn with the same avatar, a figure's to
+        // the next with its look: see `free_look`)
+        let (tkey, variant) = match person.as_ref() {
+            Some(p) => match p.avatar.as_ref() {
+                Some(a) => (Arc::as_ptr(a) as usize, 0),
+                None => p.made_as,
+            },
             None => (tkey, variant),
         };
+        self.cues.remove(&id);
         let meshes = person.map(|p| p.meshes).unwrap_or_default();
         for (mi, m) in meshes.iter().enumerate() {
             self.hidden.push(m.1);
@@ -468,10 +499,20 @@ impl PeopleView {
         }
     }
 
+    /// The first look (as a `variant`: such a figure has no other clothes) nobody of the figure
+    /// `tkey` has now. Its materials hold what the face shows, so everybody needs their own.
+    fn free_look(&self, tkey: usize) -> usize {
+        let taken = |n: usize| self.people.values().any(|p| p.made_as == (tkey, n));
+        (0..).find(|&n| !taken(n)).unwrap_or(0)
+    }
+
     /// Person `from` is called `to` from now on.
     fn rename(&mut self, from: u32, to: u32) {
         if let Some(m) = self.people.remove(&from) {
             self.people.insert(to, m);
+        }
+        if let Some(c) = self.cues.remove(&from) {
+            self.cues.insert(to, c);
         }
     }
 
@@ -553,9 +594,18 @@ impl PeopleView {
                         solid: true,
                         ..Default::default()
                     };
-                    mats.push(renderer.add_material_extra(
-                        scene, tex, alpha, [1.0; 4], false, None, None, None, None, [0.0; 3], extra,
-                    ));
+                    let shines = tex.filter(|_| crate::driver::glows(ty, mi, k));
+                    mats.push(if ty.figure.is_some() {
+                        let who = crate::driver::on_foot(variant);
+                        crate::driver::figure_material(renderer, scene, ty, m, tex, alpha, who)
+                    } else if let Some(t) = shines {
+                        crate::driver::shining_material(renderer, scene, t, alpha)
+                    } else {
+                        renderer.add_material_extra(
+                            scene, tex, alpha, [1.0; 4], false, None, None, None, None, [0.0; 3],
+                            extra,
+                        )
+                    });
                 }
                 self.gpu_materials.insert(key, mats);
             }
@@ -564,7 +614,12 @@ impl PeopleView {
             let inst = renderer.add_instance(scene, id, position, Mat4::IDENTITY, mats);
             meshes.push((id, inst));
         }
-        let radius = person_radius(ty);
+        // (a character stretches, jumps and has a tail that goes where it likes)
+        let radius = if ty.character.is_some() {
+            person_radius(ty).max(2.4)
+        } else {
+            person_radius(ty)
+        };
         for &(_, inst) in &meshes {
             renderer.set_object_culling(
                 scene,
@@ -802,10 +857,26 @@ pub(crate) struct PersonView {
     pub(crate) avatar: Option<Arc<HumanType>>,
     /// The avatar's face (made when it is first near the eye).
     face: Option<avatars::FaceView>,
+    /// The figure's own face, tail and hair, if its type has them (the player's figure), and
+    /// where the figure was when it was last posed: in a bus or not, the place and the
+    /// heading in that frame.
+    alive: Option<omsi_sim::human::figure::Alive>,
+    alive_last: Option<(bool, DVec3, f64)>,
+    /// The player's drone on foot, how far it is into a seat (0 … 1), and what its body does.
+    pub(super) drone: Option<omsi_sim::human::drone::Drone>,
+    pub(super) seated_mix: f32,
+    pub(super) cue: omsi_sim::human::drone::BodyCue,
     /// Whether the avatar was chosen (the avatars were loaded when the person came).
     avatar_checked: bool,
     /// The content type and clothing the meshes were made for (type key, variant).
     made_as: (usize, usize),
+    /// Somebody drawn between the ticks (`PeopleView::draw`): a character with a skeleton of her
+    /// own, an avatar the camera goes with.
+    track: track::Track,
+    live: Option<Box<character::Live>>,
+    drawn: Option<Drawn>,
+    /// The simulation's time in the picture before.
+    drawn_t: Option<f64>,
 }
 
 /// How far behind a seated person's anchor (the hip) the back may reach: what the seats of
@@ -879,7 +950,9 @@ impl PeopleView {
             if self.people.get(&id).is_none_or(|st| st.avatar_checked) {
                 continue;
             }
-            let a = pool.pick(id, &ty);
+            let a = pool
+                .pick(id, &ty)
+                .filter(|_| ty.character.is_none() && ty.figure.is_none());
             if let Some(a) = &a {
                 if !self
                     .gpu_materials
@@ -963,6 +1036,14 @@ impl PeopleView {
         for (k, (p, st)) in frame.people.iter().zip(states.iter_mut()).enumerate() {
             st.since_posed = st.since_posed.saturating_add(1);
             st.since_posed_secs += sdt;
+            if p.hidden.is_some() || is_character(p, st) {
+                st.follow(p, world, self.cues.get(&p.id), frame.time, sdt);
+            }
+            if is_character(p, st) {
+                // (posed for every picture, between the ticks: see `draw`)
+                due.push(false);
+                continue;
+            }
             let d = p.position + DVec3::Z * 0.9 - from;
             let dist = d.length();
             let visible = match eye {
@@ -993,9 +1074,13 @@ impl PeopleView {
             };
             // spread the far ones over the frames
             let turn = (self.sync_frame + k as u32) % every == 0;
+            // (a player's own figure lives by its own physics and face: posed every frame wherever
+            // it stands, or it froze with a dark screen far from the eye the frame was made for)
+            let figure = st.avatar.as_ref().unwrap_or(&p.ty).figure.is_some();
             due.push(
                 !st.skinned
                     || all
+                    || figure
                     || (st.since_posed >= every && (turn || st.since_posed >= 2 * every)),
             );
         }
@@ -1018,11 +1103,9 @@ impl PeopleView {
                 allowed
             }
         };
-        let buses: HashMap<_, _> = if enhanced {
-            frame.buses.iter().map(|b| (b.id, b)).collect()
-        } else {
-            HashMap::new()
-        };
+        // (a figure with a tail - the player's own - is always posed by the procedural
+        // animation: it stands alive, where OMSI's stood still)
+        let buses: HashMap<_, _> = frame.buses.iter().map(|b| (b.id, b)).collect();
         let hour = avatars::hour();
         let frame_no = self.sync_frame;
         let pose_one = |(p, st): &mut (&PersonFrame, &mut PersonView)| {
@@ -1030,12 +1113,60 @@ impl PeopleView {
             let ty = st.avatar.clone().unwrap_or_else(|| p.ty.clone());
             let dt = st.since_posed_secs.max(sdt).min(0.25);
             // Preserve the OMSI-original pose unless the enhanced A/B mode is requested.
-            let mut bones = if enhanced && !p.puppet {
+            let mut bones = if (enhanced && !p.puppet) || ty.tail.is_some() {
                 animation::bones(p, &ty, st, dt, world, &buses)
             } else {
                 omsi_sim::human::slots_from_omsi(&p.anim.bones(&ty.omsi))
             };
             apply_optional_bus_visual(p, st, &ty, &mut bones, enhanced, camera, dt);
+            if omsi_sim::human::figure::Alive::suits(&ty) {
+                use omsi_sim::human::figure::{Alive, AliveInput, FigureInput};
+                use omsi_sim::people::Place;
+                let sit = p.facts.activity == omsi_sim::human::Activity::Sit;
+                let (inside, at, heading) = match p.place {
+                    Place::Bus(_, local) => (true, local.as_dvec3(), p.lheading),
+                    Place::Ground => (false, p.position, p.heading),
+                };
+                let (mut moved, mut turned) = (Vec3::ZERO, 0.0f32);
+                match st.alive_last {
+                    Some((was_inside, last, last_h)) if was_inside == inside => {
+                        let d = at - last;
+                        let h = heading.to_radians();
+                        let (fwd, right) = (glam::DVec2::new(h.sin(), h.cos()), glam::DVec2::new(h.cos(), -h.sin()));
+                        moved = Vec3::new(d.truncate().dot(right) as f32, d.truncate().dot(fwd) as f32, d.z as f32);
+                        let mut dh = (heading - last_h) % 360.0;
+                        if dh > 180.0 {
+                            dh -= 360.0;
+                        } else if dh < -180.0 {
+                            dh += 360.0;
+                        }
+                        turned = (dh as f32).to_radians();
+                    }
+                    // (through a door: tail and hair as they hang)
+                    _ => moved = Vec3::splat(9.0),
+                }
+                st.alive_last = Some((inside, at, heading));
+                let jumped = moved.x > 8.0;
+                let speed = match st.alive.is_none() || dt <= 0.0 {
+                    true => 0.0,
+                    false if jumped => p.vel.length() as f32,
+                    false => (moved.truncate().length() / dt).min(6.0),
+                };
+                let face = FigureInput {
+                    dt,
+                    hour,
+                    sitting: sit,
+                    walk: speed,
+                    turning: if jumped || dt <= 0.0 { 0.0 } else { (turned / dt / 2.0).clamp(-1.0, 1.0) },
+                    talking: avatars::talking(p.id),
+                    ..Default::default()
+                };
+                // (the camera as the figure sees it)
+                let camera = omsi_sim::human::drone::PlayerFoot::of(p.id).eye();
+                let cue = st.cue;
+                let alive = st.alive.get_or_insert_with(|| Alive::new(p.id));
+                alive.pose(&ty, &mut bones, &AliveInput { face, sit, moved, turned, speed, floor: !sit, cue, camera, ..Default::default() });
+            }
             let (near, face_now, face_was) =
                 update_avatar_face(p, st, &ty, camera, dt, hour, frame_no);
             let PersonView {
@@ -1069,7 +1200,9 @@ impl PeopleView {
             // Where the GPU pays for itself this session is `gpu_skin`; faces and the first
             // pose of a seated body always stay on the CPU.
             let sitting = matches!(p.facts.activity, omsi_sim::human::Activity::Sit);
-            let gpu = gpu_skin && !face_now && (!sitting || *seat_known);
+            // (a player figure's shader wants its places in the figure's own frame, and its face
+            // moves all the time: skinned here)
+            let gpu = gpu_skin && !face_now && ty.figure.is_none() && (!sitting || *seat_known);
             *gpu_pose = gpu;
             if gpu {
                 *skin_bones = Some(bones);
@@ -1086,6 +1219,7 @@ impl PeopleView {
             }
             *skin_bones = Some(bones);
             *pose_changed = true;
+            omsi_sim::human::tail::debug_dump("foot", &ty, skins);
         };
         // Posed on this thread, with workers of the pool joining in only when there is work
         // for them (`frame_each`): handed to the pool whole (a par_iter from this thread) the
@@ -1133,6 +1267,9 @@ impl PeopleView {
     ) -> f64 {
         let upload = std::time::Instant::now();
         for ((p, st), &go) in frame.people.iter().zip(states.iter_mut()).zip(due) {
+            if is_character(p, st) {
+                continue;
+            }
             // (a seat's forward target leaves with the seat, whichever backend poses the
             // person: a previously seated passenger must not keep the old displacement)
             clear_seat_target(st, p.facts.activity);
@@ -1157,6 +1294,8 @@ impl PeopleView {
                     }
                     if st.gpu_pose {
                         let bones = st.skin_bones.expect("a GPU pose keeps its bones");
+                        // (nobody but the player's figure has the tail's and the hair's bones)
+                        let palette = &bones[..omsi_sim::human::TAIL0];
                         let mut ok = true;
                         st.skin_ready.resize(st.meshes.len(), false);
                         for (k, (id, _)) in st.meshes.iter().enumerate() {
@@ -1176,7 +1315,7 @@ impl PeopleView {
                                     renderer.set_mesh_skin(scene, *id, &m.data, &skin);
                             }
                             ok &=
-                                st.skin_ready[k] && renderer.pose_skinned_mesh(scene, *id, &bones);
+                                st.skin_ready[k] && renderer.pose_skinned_mesh(scene, *id, palette);
                             if !ok {
                                 break;
                             }
@@ -1254,6 +1393,18 @@ impl PeopleView {
             for (_, inst) in &st.meshes {
                 renderer.set_transform(scene, *inst, at, xf);
                 renderer.set_interior(scene, *inst, st.lit * 0.5);
+            }
+            if let (Some(alive), Some(bones)) = (st.alive.as_ref(), st.skin_bones.as_ref()) {
+                // (the player's figure: what its visor shows, for its materials' shader)
+                let ty = st.avatar.as_ref().unwrap_or(&p.ty);
+                if let Some(look) = alive.look(ty, bones, glam::Quat::from_mat4(&xf)) {
+                    let key = (Arc::as_ptr(ty) as usize, if st.avatar.is_some() { 0 } else { st.made_as.1 });
+                    for mi in 0..ty.meshes.len() {
+                        for m in self.gpu_materials.get(&(key.0, key.1, mi)).into_iter().flatten() {
+                            renderer.set_figure_look(scene, *m, &look);
+                        }
+                    }
+                }
             }
             if p.hidden.is_some()
                 && omsi_cfg::flags::OMSI_DEBUG_FOOT.is_set()
@@ -1415,4 +1566,27 @@ fn person_radius(ty: &HumanType) -> f32 {
         .flat_map(|m| &m.data.positions)
         .map(|p| p.length())
         .fold(0.0f32, f32::max)
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// Two players as the same figure with a screen for a face: each has materials, and so a
+    /// face, of their own, and a look whose owner has gone is the next one's.
+    #[test]
+    fn everybody_of_a_figure_has_a_look_of_their_own() {
+        let mut view = PeopleView::default();
+        let mut comes = |view: &mut PeopleView, id: u32, figure: usize| {
+            let look = view.free_look(figure);
+            view.people.entry(id).or_default().made_as = (figure, look);
+            look
+        };
+        assert_eq!([1, 2, 3].map(|id| comes(&mut view, id, 7)), [0, 1, 2]);
+        assert_eq!(comes(&mut view, 4, 8), 0, "another figure's looks are apart");
+        view.retire_meshes(2, 7, 0);
+        assert_eq!(comes(&mut view, 5, 7), 1);
+        // (nobody on foot shares one with somebody at a wheel)
+        assert!((0..9).all(|n| crate::driver::on_foot(n) % 2 == 1));
+    }
 }

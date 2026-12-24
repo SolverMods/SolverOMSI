@@ -257,6 +257,9 @@ pub(super) fn player_step(cx: PlayerStepCx, dt: f32) {
                     .as_ref()
                     .map_or(2, |w| w.settings.rain_quality()),
             );
+            if let Some(d) = q.driver.as_mut() {
+                d.put_away(r, scene);
+            }
         }
         let f = crate::lan::footprint_of(&q.vehicle, [2.5, 11.5, 3.0, 0.0, 0.0, 1.5]);
         placed_boxes.push(omsi_sim::collision::Obb {
@@ -345,6 +348,7 @@ pub(super) fn player_to_scene(cx: PlayerToSceneCx, dt: f32) {
                 }));
     if let Some(d) = p.driver.as_mut() {
         d.show_body_in_cab = cx.common.settings.body_in_cab;
+        d.eye = cx.view.camera.as_ref().map(|c| c.position);
     }
     p.sync_driver_hands(
         r,
@@ -446,6 +450,9 @@ pub(super) fn audio(cx: AudioCx, dt: f32) {
                     .as_ref()
                     .map_or(2, |w| w.settings.rain_quality()),
             );
+            if let Some(d) = q.driver.as_mut() {
+                d.put_away(r, scene);
+            }
         }
     }
     if let Some(a) = cx.sound.audio.as_ref() {

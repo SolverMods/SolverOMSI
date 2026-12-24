@@ -3,7 +3,7 @@ use crate::scene::World;
 use glam::{DVec2, DVec3, Vec3};
 use omsi_sim::people::cabin::{BusNow, Cabin};
 
-pub(super) fn sample(world: &World, bus: Option<&BusNow>, at: DVec2, level: f64) -> Option<f64> {
+pub(in crate::view_sync::people) fn sample(world: &World, bus: Option<&BusNow>, at: DVec2, level: f64) -> Option<f64> {
     let Some(bus) = bus else {
         return world.walk_height_near(at.x, at.y, level);
     };

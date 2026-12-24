@@ -79,6 +79,10 @@ impl App {
         pressed: bool,
         repeat: bool,
     ) {
+        // (before the shortcuts that keep their key to themselves: Ctrl+M, Ctrl+Shift+D ...)
+        if pressed && code != KeyCode::ControlLeft {
+            self.foot_tap_over();
+        }
         if self.has_process_permission_prompt() {
             if pressed && !repeat && code == KeyCode::Escape {
                 if let Some(prompt) = self.process_permission_prompt() {
@@ -1739,6 +1743,8 @@ impl App {
         self.input.both_drag = None;
         self.menus.hud_resize = None;
         self.input.mouse_look = false;
+        self.input.mmb_held = false;
+        self.foot_tap_over();
         self.input.steer_cursor = None;
         self.input.mouse_pedals.0 = 0.0;
         if let Some(ph) = self.photo.as_mut() {

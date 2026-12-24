@@ -349,21 +349,19 @@ impl HumanType {
                 .then(|| super::clips::Biped::from_joints(&m.joints, arm_t))
                 .flatten()
                 .map(Box::new),
+            character: None,
+            tail: None,
+            hair: None,
+            hands: None,
+            figure: None,
         })
     }
 
     /// The face's blend shapes applied to the rest pose of mesh `k` with these channel
     /// weights (see [`super::face::Face`]): positions and normals for [`skin_from`]; None
     /// for a type without a face or a face at rest.
-    pub fn face_rest(
-        &self,
-        k: usize,
-        weights: &[f32; super::face::CHANNELS],
-        out: &mut (Vec<Vec3>, Vec<Vec3>),
-    ) -> bool {
-        let (Some(face), Some(m)) = (self.face.as_ref(), self.meshes.get(k)) else {
-            return false;
-        };
+    pub fn face_rest(&self, k: usize, weights: &[f32; super::face::CHANNELS], out: &mut (Vec<Vec3>, Vec<Vec3>)) -> bool {
+        let (Some(_face), Some(m)) = (self.face.as_ref(), self.meshes.get(k)) else { return false };
         if k != 0 || weights.iter().all(|w| *w < 0.003) {
             return false;
         }
@@ -371,6 +369,17 @@ impl HumanType {
         out.0.extend_from_slice(&m.data.positions);
         out.1.clear();
         out.1.extend_from_slice(&m.data.normals);
+        self.face_add(k, weights, out);
+        true
+    }
+
+    /// The face's blend shapes added to positions and normals of mesh `k` that are there
+    /// already (the rest pose, or one with the fingers closed).
+    pub fn face_add(&self, k: usize, weights: &[f32; super::face::CHANNELS], out: &mut (Vec<Vec3>, Vec<Vec3>)) -> bool {
+        let (Some(face), Some(m)) = (self.face.as_ref(), self.meshes.get(k)) else { return false };
+        if k != 0 {
+            return false;
+        }
         // (a shape two channels share counts once, with the larger weight)
         let mut per_shape = vec![0.0f32; m.morphs.len()];
         for (c, s) in face.shape.iter().enumerate() {
@@ -386,7 +395,7 @@ impl HumanType {
             }
             for (v, dp, dn) in &m.morphs[s].offsets {
                 let v = *v as usize;
-                if v < out.0.len() {
+                if v < out.0.len() && v < out.1.len() {
                     out.0[v] += *dp * *w;
                     out.1[v] += *dn * *w;
                 }

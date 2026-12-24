@@ -312,7 +312,7 @@ impl App {
             .session
             .on_foot
             .as_ref()
-            .filter(|f| f.cam == crate::on_foot::FootCam::First && f.seat.is_none())
+            .filter(|f| f.cam != crate::on_foot::FootCam::Free && f.seat.is_none())
         {
             let kr = 26.0 * u;
             if f.can_touch_sit() {

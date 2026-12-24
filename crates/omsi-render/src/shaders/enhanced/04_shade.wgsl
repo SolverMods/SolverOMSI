@@ -461,6 +461,25 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
             f0 = mix(vec3<f32>(0.04), albedo, metal);
         }
     }
+    // a player figure's surfaces (08_figure.wgsl): the visor's glass, hair, shell, cloth
+    let fig = figure_kind();
+    var fig_hair_t = vec3<f32>(0.0);
+    var fig_strand = 0.0;
+    var fig_gloss = 0.0;
+    if (RICH && material.glow.w > 0.5) {
+        // (the hair has strands of its own instead of a normal map)
+        let fs = figure_surface(fig, in.world, in.local, duv, select(n, geo_n, fig == FIG_HAIR), v, albedo, rough);
+        albedo = fs.albedo;
+        ambient_albedo = fs.albedo;
+        n = fs.n;
+        rough = fs.rough;
+        if (metal < 0.5) {
+            f0 = vec3<f32>(fs.f0);
+        }
+        fig_hair_t = fs.tangent;
+        fig_strand = fs.strand;
+        fig_gloss = fs.gloss;
+    }
     // rain: roads with [moisture] turn dark and smooth, everything outside a little glossier
     // (not under snow: a snowy road took the rain's gloss and the snow on it shone like
     // plastic in every headlight)
@@ -728,6 +747,9 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
             spec = select(spec, vec3<f32>(0.0), dot(geo_n, v) < 0.0 && !is_water);
             direct = e_sun * nl * (sf.albedo / PI * sf.kd + spec * sf.comp);
         }
+        if (RICH && fig == FIG_HAIR && nl > -0.3) {
+            direct = direct + e_sun * fig_gloss * figure_hair_light(fig_hair_t, n, v, s, fig_strand, sf.albedo);
+        }
     }
     // --- the moon: by night a directional light as the sun is, with its shadow when the
     // maps are drawn along it
@@ -808,6 +830,9 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
     var ambient = e_amb * ambient_albedo / PI * (vec3<f32>(1.0) - spec_e.rgb * env_share);
     // --- reflections: the sky probe, as sharp as the surface is smooth
     var r = reflect(-v, normalize(mix(face_n, n, face_w)));
+    if (RICH && fig == FIG_HAIR) {
+        r = reflect(-v, safe_normal(mix(n, figure_hair_normal(fig_hair_t, n, v), fig_gloss)));
+    }
     let bend_n = normalize(mix(face_n, geo_n, face_w));
     let horizon = horizon_occlusion(r, bend_n);
     // a reflection pointing into the surface would show the probe's ground: bend it up
@@ -1122,6 +1147,40 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
     if (material.emission.w > 0.5) {
         // [matl_emissive] (see `emission_light`); the classic picture does not draw it
         emit = emit + emission_light(buv, tex.rgb, in.params2.x, pre);
+    }
+    if (RICH && fig > 0) {
+        // a player figure's own light (08_figure.wgsl): the screen behind its visor, its
+        // lamps, and what they throw on the rest of it
+        let k = figure_scale();
+        let vm = fig_to_model(v);
+        let px = length(fwidth(in.uv)) * 0.2;
+        if (fig == FIG_VISOR) {
+            emit = emit + figure_screen(in.uv, vm, px).rgb * k * (vec3<f32>(1.0) - fr);
+        } else if (fig == FIG_LAMP) {
+            emit = emit + figure_lamp(in.local, tex.rgb, nv) * k;
+        } else {
+            let night = clamp(camera.sun_color.w, 0.0, 1.0);
+            let own = figure_own_light(in.local, fig_to_model(n), fig);
+            emit = emit + own * sf.albedo * k * mix(0.35, 0.42, night);
+            // cloth and shell catch the light at their rim, as in the show
+            let edge = pow(1.0 - nv, 3.5) * select(0.30, 0.55, fig == FIG_CLOTH) * select(1.0, 0.25, fig == FIG_DARK || fig == FIG_MOUTH || fig == FIG_TEETH);
+            rgb = rgb + e_amb / PI * edge * mix(vec3<f32>(0.35), sf.albedo, 0.5) * pre;
+            if (fig == FIG_HAIR) {
+                rgb = rgb + e_amb / PI * 2.4 * fig_gloss * figure_hair_sky(fig_hair_t, n, v, fig_strand, sf.albedo) * pre;
+            }
+        }
+    }
+    if (material.glow.w < -0.5) {
+        // a figure's own lamps (see MaterialExtra::shine), in place of the emissive colour above:
+        // as bright on the screen by day, at night and in a dark cab: marked in the mask, it is
+        // left out of the metering (post.wgsl `graded`). The tone curve bleaches what lies above
+        // white, the more the farther: so what shines is not lit on top, and it has a little
+        // more colour than its texture, a shade towards lemon. The halo is not from this brightness but from the mask.
+        let own = max(mix(vec3<f32>(dot(tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), tex.rgb, 1.15), vec3<f32>(0.0));
+        let peak = max(tex.r, max(tex.g, tex.b));
+        rgb = rgb * (1.0 - 0.9 * smoothstep(0.08, 0.45, peak));
+        emit = own * vec3<f32>(1.0, 1.06, 1.0) * material.glow.z * exp2(-OWN_LAMP_EV * own_lamp_night());
+        own_shine = select(0.0, 1.0, peak > 0.2);
     }
     rgb = rgb + emit;
     if (enh.debug.x > 0.5) {

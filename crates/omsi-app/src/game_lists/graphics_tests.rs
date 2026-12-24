@@ -210,3 +210,60 @@ fn classic_texture_policy_stays_fixed_until_restart() {
     };
     assert!(!enhanced.render_options(&settings).classic_only);
 }
+
+/// Gameplay's first row is the player's own figure: picked there it is saved, and the game's
+/// choice at once; a figure without its files says so.
+#[test]
+fn the_players_figure_is_picked_in_the_menu() {
+    const CHILD: &str = "OPENOMSI_PLAYER_FIGURE_TEST_CHILD";
+    const TEST: &str =
+        "game_lists::graphics::graphics_confirm_tests::the_players_figure_is_picked_in_the_menu";
+    if std::env::var_os(CHILD).is_none() {
+        let home = std::env::temp_dir().join(format!("openomsi-figure-{}", std::process::id()));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .env_remove("HOME")
+            .env_remove("OMSI_CONTENT")
+            .env_remove("OMSI_USER_DIR")
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use clap::Parser;
+    let mut app = crate::assemble_app(crate::Args::parse_from(["openomsi"]), Default::default());
+    let options = ListKind::Options(0);
+    app.open_game_menu();
+    app.open_list(options.clone());
+    let rows = items(&app, &options);
+    let at = rows
+        .iter()
+        .position(|(_, a)| a == "sel player_figure")
+        .expect("the row is there");
+    assert!(at <= 1, "the first under its heading: {at}");
+    let choices = dropdown_for(&app, at, "sel player_figure").expect("a list drops down");
+    assert_eq!(
+        choices.items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>(),
+        ["pick player_figure auto", "pick player_figure j", "pick player_figure v", "pick player_figure map"]
+    );
+    assert_eq!(choices.current, Some(0));
+    for word in ["v", "j", "map", "auto"] {
+        app.service_msg = None;
+        dropdown_apply(&mut app, &format!("pick player_figure {word}"));
+        assert_eq!(app.settings.player_figure, word);
+        assert_eq!(omsi_launcher_lib::get_settings().unwrap()["player_figure"], word);
+        assert!(!crate::driver::own::choose(word), "{word} is the game's choice already");
+        // (no content folder here has either)
+        assert_eq!(app.service_msg.is_some(), word.len() == 1, "{word}");
+        // it is nothing to confirm, as a graphics setting is
+        assert!(app.menus.graphics_before.is_none());
+    }
+}

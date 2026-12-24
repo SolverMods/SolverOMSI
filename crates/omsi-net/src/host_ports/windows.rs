@@ -47,6 +47,7 @@ fn socket_on(port: u16, kind: i32, protocol: i32) -> io::Result<OwnedSocket> {
     let address = SOCKADDR_IN {
         sin_family: AF_INET,
         sin_port: port.to_be(),
+        sin_addr: super::own_address().into(),
         ..Default::default()
     };
     if unsafe {

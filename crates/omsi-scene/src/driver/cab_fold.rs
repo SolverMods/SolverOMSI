@@ -22,7 +22,11 @@ pub(super) fn fold_head(m: &omsi_sim::human::HumanMesh, pos: &mut [Vec3]) {
     let head = |i: usize| {
         let inf = &m.skin[i];
         (0..inf.n.max(1) as usize)
-            .filter(|&j| inf.slot[j] as usize == HEAD_SLOT)
+            // (hanging hair goes with the head, see `omsi_sim::human::hair`)
+            .filter(|&j| {
+                let s = inf.slot[j] as usize;
+                s == HEAD_SLOT || (omsi_sim::human::HAIR0..omsi_sim::human::FINGER0).contains(&s)
+            })
             .map(|j| if inf.n <= 1 { 1.0 } else { inf.weight[j] })
             .sum::<f32>()
             > 0.5

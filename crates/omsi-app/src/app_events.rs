@@ -122,6 +122,40 @@ fn plugin_key_event(
     }
 }
 
+/// The button that looks round comes up: that counts whatever is on top by then (the city
+/// map, a question, the renderer being made again). Kept from the game there, the view went on
+/// turning and the cursor stayed locked until the button was pressed once more.
+fn look_button_up(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            state: ElementState::Released,
+            button: winit::event::MouseButton::Right | winit::event::MouseButton::Middle,
+            ..
+        }
+    )
+}
+
+/// Whether left Ctrl, if held, is not tapped alone any more: another key (one a text field
+/// keeps to itself too), a click, or the key-up Windows makes up for a window that loses the
+/// keyboard (Ctrl+Esc, a click on another window).
+fn ends_ctrl_tap(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput {
+            is_synthetic,
+            event,
+            ..
+        } => {
+            *is_synthetic
+                || (event.state == ElementState::Pressed
+                    && event.physical_key != PhysicalKey::Code(KeyCode::ControlLeft))
+        }
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::Focused(_) => true,
+        _ => false,
+    }
+}
+
 fn window_event_during_graphics_apply(event: &WindowEvent) -> bool {
     matches!(
         event,
@@ -155,10 +189,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if self.process_permission_event(event_loop, &event) {
+        if ends_ctrl_tap(&event) {
+            self.foot_tap_over();
+        }
+        let let_go = look_button_up(&event);
+        if !let_go && self.process_permission_event(event_loop, &event) {
             return;
         }
         if (self.menus.graphics_apply.is_some() || self.gfx.session_build.is_some())
+            && !let_go
             && !window_event_during_graphics_apply(&event)
         {
             return;
@@ -388,12 +427,13 @@ impl ApplicationHandler for App {
                     edit.rotating = state == ElementState::Pressed;
                     return;
                 }
-                if self
-                    .menus
-                    .navigator
-                    .as_ref()
-                    .map(|n| n.map_open())
-                    .unwrap_or(false)
+                if !let_go
+                    && self
+                        .menus
+                        .navigator
+                        .as_ref()
+                        .map(|n| n.map_open())
+                        .unwrap_or(false)
                 {
                     return;
                 }
@@ -437,12 +477,13 @@ impl ApplicationHandler for App {
                 if self.xr.vr_nav_edit.is_some() {
                     return;
                 }
-                if self
-                    .menus
-                    .navigator
-                    .as_ref()
-                    .map(|n| n.map_open())
-                    .unwrap_or(false)
+                if !let_go
+                    && self
+                        .menus
+                        .navigator
+                        .as_ref()
+                        .map(|n| n.map_open())
+                        .unwrap_or(false)
                 {
                     return;
                 }
@@ -583,7 +624,7 @@ impl ApplicationHandler for App {
                 return;
             }
             // (in a view of the bus the cursor's own way turns it: move_cursor)
-            if self.input.mouse_look {
+            if self.input.mouse_look || self.foot_mouse_locked() {
                 if !self.cursor_looks() {
                     if self.view == "outside" {
                         // F3 chase orbits at its own gain, not the head's.
@@ -596,6 +637,8 @@ impl ApplicationHandler for App {
                         );
                         self.cam.look.0 = y;
                         self.cam.look.1 = p;
+                    } else if self.view == "foot" {
+                        self.foot_mouse(delta.0 as f32, delta.1 as f32);
                     } else {
                         let k = 0.15 * self.settings.look_sens;
                         self.look_by(delta.0 as f32 * k, delta.1 as f32 * k);
@@ -778,6 +821,10 @@ impl App {
                 return;
             }
         }
+        // on foot, seen from outside: the camera's distance
+        if !self.shell.over_ui && self.foot_wheel(amount) {
+            return;
+        }
         // The wheel over a cockpit switch turns it: the same <event>_drag the
         // original fires while the mouse is dragged, with the notch as the
         // movement. Knobs, the sun blind and the ignition key are far easier to
@@ -842,10 +889,14 @@ impl App {
         } else if matches!(self.view.as_str(), "driver" | "pax") && self.player.is_some() {
             // inside the bus the wheel zooms, as in OMSI (the camera itself stays in the seat)
             self.zoom_by(amount);
+        } else if self.view == "foot" && self.foot_zoom(amount) {
+            // (the walker seen from outside: the camera nearer or farther)
         } else if matches!(self.view.as_str(), "free" | "foot") && !ctrl {
             // the free camera and on foot: the wheel zooms too (Ctrl+wheel moves the free
-            // camera on, as the wheel alone did)
-            self.zoom_by(amount);
+            // camera on, as the wheel alone did); back out of the walker's eyes it goes outside
+            if !self.foot_wheel_out(amount) {
+                self.zoom_by(amount);
+            }
         } else if let Some(cam) = self.camera.as_mut() {
             let f = cam.forward();
             cam.position += (f * amount * 4.0).as_dvec3();

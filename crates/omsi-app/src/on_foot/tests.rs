@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn walker() -> OnFoot {
+pub(crate) fn walker() -> OnFoot {
     OnFoot {
         pos: DVec3::ZERO,
         heading: 0.0,
@@ -12,6 +12,9 @@ fn walker() -> OnFoot {
         seat: None,
         inside: None,
         cam: FootCam::First,
+        character: false,
+        orbit: orbit::Orbit::new(orbit::USUAL),
+        wheel_rest: 0.0,
         yaw: 0.0,
         pitch: 0.0,
         eye: None,
@@ -29,6 +32,51 @@ fn walker() -> OnFoot {
         door_request_send: 0.0,
         footing: None,
         bus_turn: None,
+        follow: Default::default(),
+        gait: Default::default(),
+    }
+}
+
+/// Each kind of figure has its own cameras from outside: asked for the other's it takes its own,
+/// and one changed for the other on the way is seen from outside still.
+#[test]
+fn a_figure_changed_on_foot_keeps_a_camera_of_its_own() {
+    let mut f = walker();
+    f.see_from(FootCam::Third);
+    assert_eq!(f.cam, FootCam::Third);
+    f.orbit.lock = true;
+    f.change_figure(3, true);
+    assert!((f.kind, f.character, f.cam) == (3, true, FootCam::Behind) && !f.orbit.lock);
+    assert_eq!((f.pace(false), f.pace(true)), (CHARACTER_WALK, CHARACTER_RUN));
+    f.see_from(FootCam::Front);
+    assert_eq!(f.cam, FootCam::Front);
+    f.see_from(FootCam::Third);
+    assert_eq!(f.cam, FootCam::Behind);
+    f.change_figure(1, false);
+    assert_eq!((f.kind, f.character, f.cam), (1, false, FootCam::Third));
+    assert_eq!((f.pace(false), f.pace(true)), (WALK, RUN));
+    // out of the eyes, or with the free camera, the view stays
+    for cam in [FootCam::First, FootCam::Free] {
+        f.see_from(cam);
+        f.change_figure(3, true);
+        assert_eq!(f.cam, cam);
+        f.change_figure(1, false);
+        assert_eq!(f.cam, cam);
+    }
+    // and the next walk starts from outside or out of the eyes as the last one was seen
+    for (cam, character, starts) in [
+        (FootCam::Third, true, FootCam::Behind),
+        (FootCam::Third, false, FootCam::Third),
+        (FootCam::First, true, FootCam::First),
+        (FootCam::First, false, FootCam::First),
+    ] {
+        let mut last = walker();
+        last.see_from(FootCam::Free);
+        last.see_from(cam);
+        let mut next = walker();
+        next.character = character;
+        next.start_view();
+        assert_eq!(next.cam, starts);
     }
 }
 
@@ -247,7 +295,7 @@ fn kneeling_lowers_the_eyes_and_slows_the_walk() {
 }
 
 #[test]
-fn an_ai_bus_is_ridden_from_its_inside_only_in_the_walkers_own_eyes() {
+fn an_ai_bus_is_ridden_from_its_inside_but_not_with_the_free_camera() {
     let mut f = walker();
     assert_eq!(f.ridden_ai(), None);
     f.inside = Some((BusId::Ai(7), glam::Vec3::ZERO));
@@ -255,6 +303,8 @@ fn an_ai_bus_is_ridden_from_its_inside_only_in_the_walkers_own_eyes() {
     f.inside = None;
     f.seat = Some((BusId::Ai(7), 2));
     assert_eq!(f.ridden_ai(), Some(7), "seated");
+    f.cam = FootCam::Third;
+    assert_eq!(f.ridden_ai(), Some(7), "seen from outside the walker, inside the bus");
     f.cam = FootCam::Free;
     assert_eq!(f.ridden_ai(), None, "the free camera flies outside");
     f.cam = FootCam::First;
@@ -373,6 +423,8 @@ fn touch_sit_is_only_offered_standing_inside_a_bus() {
     f.seat = None;
     f.cam = FootCam::Free;
     assert!(!f.can_touch_sit());
+    f.cam = FootCam::Third;
+    assert!(f.can_touch_sit());
     f.cam = FootCam::First;
     f.transit = Some(Transit::walk(DVec3::ZERO, DVec3::X, None));
     assert!(!f.can_touch_sit());
@@ -511,4 +563,308 @@ fn walker_pose_follows_moving_bus() {
     assert_eq!(pose.y, 2.0);
     assert_eq!(pose.z, 1.25);
     assert!(pose.aboard.is_none());
+}
+
+// --- the view from outside, through the game's own keys, wheel and frame (no window)
+
+const DT: f32 = 1.0 / 60.0;
+
+/// The game with nobody at the wheel and the player on foot at the origin, facing north.
+fn on_foot_app() -> crate::App {
+    LAST_VIEW.set((None, orbit::USUAL));
+    let mut app = crate::assemble_app(
+        <crate::cli::Args as clap::Parser>::parse_from(["openomsi"]),
+        Default::default(),
+    );
+    app.camera = Some(camera_at(DVec3::new(0.0, 0.0, 1.6)));
+    app.start_on_foot(DVec3::ZERO, 0.0);
+    frames(&mut app, 60);
+    app
+}
+
+fn camera_at(position: DVec3) -> omsi_render::Camera {
+    omsi_render::Camera {
+        position,
+        yaw: 0.0,
+        pitch: 0.0,
+        roll: 0.0,
+        fov_deg: 60.0,
+        near: 0.1,
+        far: 1000.0,
+    }
+}
+
+fn frames(app: &mut crate::App, n: usize) {
+    for _ in 0..n {
+        tick(&mut OnFootCx::of(&mut app.parts()), DT);
+    }
+}
+
+fn key(app: &mut crate::App, code: KeyCode, down: bool) {
+    if down {
+        app.input.keys.insert(code);
+    } else {
+        app.input.keys.remove(&code);
+    }
+    let has = |k| app.input.keys.contains(&k);
+    let (ctrl, shift) = (has(KeyCode::ControlLeft), has(KeyCode::ShiftLeft));
+    app.foot_key(code, down, false, ctrl, shift);
+}
+
+fn foot(app: &crate::App) -> &OnFoot {
+    app.session.on_foot.as_ref().unwrap()
+}
+
+/// From the camera to the walker, over the ground.
+fn into_view(app: &crate::App) -> DVec2 {
+    (foot(app).pos - app.camera.as_ref().unwrap().position).truncate().normalize()
+}
+
+fn facing(app: &crate::App) -> DVec2 {
+    let h = foot(app).heading.to_radians();
+    DVec2::new(h.sin(), h.cos())
+}
+
+fn walk(app: &mut crate::App, code: KeyCode) -> DVec2 {
+    let from = foot(app).pos;
+    key(app, code, true);
+    frames(app, 40);
+    let way = (foot(app).pos - from).truncate();
+    key(app, code, false);
+    frames(app, 40);
+    way
+}
+
+#[test]
+fn the_camera_goes_round_a_walker_who_stays_as_they_stand() {
+    let mut app = on_foot_app();
+    assert_eq!(foot(&app).cam, FootCam::Third, "a walk starts seen from outside");
+    let (pos, heading) = (foot(&app).pos, foot(&app).heading);
+    assert!(into_view(&app).dot(facing(&app)) > 0.99, "from behind at first");
+    let mut seen = Vec::new();
+    for _ in 0..36 {
+        app.look_by(10.0, 0.0);
+        frames(&mut app, 1);
+        seen.push(into_view(&app).dot(facing(&app)));
+        assert_eq!((foot(&app).pos, foot(&app).heading), (pos, heading));
+    }
+    assert!(seen.iter().any(|d| *d < -0.99), "from the front: {seen:?}");
+    assert!(seen.iter().any(|d| d.abs() < 0.1), "from the side");
+    // from above and from below, to the stops
+    app.look_by(0.0, 500.0);
+    frames(&mut app, 1);
+    assert_eq!(app.camera.as_ref().unwrap().pitch, orbit::PITCH.0);
+    assert!(app.camera.as_ref().unwrap().position.z > 4.0);
+    app.look_by(0.0, -500.0);
+    frames(&mut app, 1);
+    assert_eq!(app.camera.as_ref().unwrap().pitch, orbit::PITCH.1);
+    // the arrows too
+    key(&mut app, KeyCode::ArrowRight, true);
+    let yaw = foot(&app).yaw;
+    frames(&mut app, 30);
+    assert!(wrap((foot(&app).yaw - yaw) as f64) > 45.0);
+    assert_eq!(foot(&app).heading, heading);
+}
+
+#[test]
+fn the_keys_walk_where_the_view_looks_and_turn_the_body_there() {
+    let mut app = on_foot_app();
+    // (the body north, the view south-east)
+    app.look_by(130.0, 10.0);
+    frames(&mut app, 1);
+    let view = into_view(&app);
+    let right = DVec2::new(view.y, -view.x);
+    for (code, way) in [
+        (KeyCode::KeyW, view),
+        (KeyCode::KeyS, -view),
+        (KeyCode::KeyD, right),
+        (KeyCode::KeyA, -right),
+    ] {
+        let gone = walk(&mut app, code);
+        assert!(gone.length() > 0.6, "{code:?}: {gone:?}");
+        assert!(gone.normalize().dot(way) > 0.95, "{code:?}: {gone:?} for {way:?}");
+        assert!(facing(&app).dot(way) > 0.999, "{code:?}: the body faces {:?}", facing(&app));
+        assert_eq!(foot(&app).vel, DVec2::ZERO, "stopped again");
+        assert!(into_view(&app).dot(view) > 0.999, "{code:?} turned the camera");
+    }
+    // S came towards the camera: the walker's face was to it
+    walk(&mut app, KeyCode::KeyS);
+    assert!(facing(&app).dot(into_view(&app)) < -0.999);
+}
+
+#[test]
+fn the_speed_is_along_the_heading_and_the_paces_are_the_set_ones() {
+    let mut app = on_foot_app();
+    let hold = |app: &mut crate::App, n| {
+        for _ in 0..n {
+            frames(app, 1);
+            let f = foot(app);
+            let along = f.vel.dot(facing(app));
+            assert!((along - f.vel.length()).abs() < 1e-9, "{:?} at {}", f.vel, f.heading);
+        }
+    };
+    key(&mut app, KeyCode::KeyW, true);
+    hold(&mut app, 40);
+    assert!((foot(&app).vel.length() - WALK).abs() < 1e-9);
+    key(&mut app, KeyCode::ShiftLeft, true);
+    hold(&mut app, 60);
+    assert!((foot(&app).vel.length() - RUN).abs() < 1e-9);
+    key(&mut app, KeyCode::KeyW, false);
+    key(&mut app, KeyCode::KeyS, true);
+    hold(&mut app, 60);
+    assert!((foot(&app).vel.length() - RUN).abs() < 1e-9);
+}
+
+#[test]
+fn the_wheel_goes_into_the_eyes_and_out_again() {
+    let mut app = on_foot_app();
+    let mut turns = 0;
+    while foot(&app).cam == FootCam::Third {
+        app.wheel(1.0);
+        frames(&mut app, 3);
+        turns += 1;
+        assert!(turns < 30);
+    }
+    assert_eq!(foot(&app).cam, FootCam::First);
+    // (the rest of the same turn of the wheel does not zoom the eyes' view)
+    app.wheel(1.0);
+    assert_eq!(app.cam.view_zoom.get("foot"), None);
+    frames(&mut app, 60);
+    let eye = app.camera.as_ref().unwrap().position;
+    assert!((eye - foot(&app).pos).truncate().length() < 0.2, "in the eyes: {eye}");
+    // in the eyes the body goes with the view, as it did
+    app.look_by(90.0, 0.0);
+    frames(&mut app, 120);
+    assert!(facing(&app).dot(DVec2::X) > 0.999);
+    app.wheel(-1.0);
+    assert_eq!(foot(&app).cam, FootCam::Third);
+    for _ in 0..40 {
+        app.wheel(-1.0);
+    }
+    frames(&mut app, 120);
+    let out = (app.camera.as_ref().unwrap().position - foot(&app).head(None)).length();
+    assert!((out - orbit::FURTHEST).abs() < 0.01, "{out}");
+}
+
+#[test]
+fn the_view_and_its_distance_are_kept_for_the_next_walk() {
+    let mut app = on_foot_app();
+    app.wheel(-2.0);
+    let far = foot(&app).orbit.want;
+    assert!(far > orbit::USUAL);
+    app.start_on_foot(DVec3::ZERO, 0.0);
+    assert_eq!((foot(&app).cam, foot(&app).orbit.want), (FootCam::Third, far));
+    app.foot_key(KeyCode::F1, true, false, false, false);
+    app.foot_key(KeyCode::F4, true, false, false, false);
+    app.start_on_foot(DVec3::ZERO, 0.0);
+    assert_eq!(foot(&app).cam, FootCam::First, "the free camera is no view to walk with");
+    app.foot_key(KeyCode::F2, true, false, false, false);
+    assert_eq!((foot(&app).cam, foot(&app).orbit.want), (FootCam::Third, far));
+    app.foot_key(KeyCode::F2, true, false, false, false);
+    assert_eq!(foot(&app).cam, FootCam::First);
+}
+
+#[test]
+fn left_ctrl_alone_locks_the_mouse_and_the_body_to_the_view() {
+    let mut app = on_foot_app();
+    // (Ctrl+Shift+... is a shortcut)
+    key(&mut app, KeyCode::ControlLeft, true);
+    key(&mut app, KeyCode::ShiftLeft, true);
+    key(&mut app, KeyCode::ShiftLeft, false);
+    key(&mut app, KeyCode::ControlLeft, false);
+    assert!(!foot(&app).orbit.lock);
+    // (running all the while is none)
+    key(&mut app, KeyCode::KeyW, true);
+    frames(&mut app, 5);
+    key(&mut app, KeyCode::ControlLeft, true);
+    frames(&mut app, 5);
+    key(&mut app, KeyCode::ControlLeft, false);
+    key(&mut app, KeyCode::KeyW, false);
+    assert!(foot(&app).orbit.lock);
+    app.input.window_focused = true;
+    assert!(app.foot_mouse_locked());
+    app.look_by(120.0, 0.0);
+    frames(&mut app, 30);
+    assert!((wrap(foot(&app).heading - foot(&app).yaw as f64)).abs() < 1e-3);
+    // sideways, with the face where the view looks
+    let gone = walk(&mut app, KeyCode::KeyD);
+    assert!(gone.normalize().dot(facing(&app)).abs() < 0.05);
+    // the cursor is let go for whatever wants it
+    app.paused = true;
+    assert!(!app.foot_mouse_locked());
+    app.paused = false;
+    app.foot_key(KeyCode::F4, true, false, false, false);
+    assert!(!app.foot_mouse_locked());
+}
+
+fn bus_with_a_body(position: DVec3) -> crate::player::Player {
+    let mut v = crate::schedule::tests::script_test_vehicle("", "", "");
+    Arc::make_mut(&mut v.ty).def.bounding_box = Some([2.5, 12.0, 3.0, 0.0, 0.0, 1.5]);
+    v.position = position;
+    v.heading = 0.0;
+    crate::spawn::test_player(v, vec![])
+}
+
+/// Close in front of one's own bus, seen from its side: the camera is before its wall, not
+/// inside it, and goes back out once the walker has turned the view away.
+#[test]
+fn the_own_bus_is_in_the_cameras_way() {
+    let mut app = on_foot_app();
+    // (its wall is 1.05 m south of the walker; the bus lies along the x axis)
+    app.player = Some(bus_with_a_body(DVec3::new(0.0, -2.3, 0.0)));
+    app.player.as_mut().unwrap().vehicle.heading = 90.0;
+    frames(&mut app, 1);
+    let cam = app.camera.as_ref().unwrap().position;
+    assert!(cam.y > -1.05 && cam.y < -0.6, "{cam}");
+    app.look_by(180.0, 0.0);
+    frames(&mut app, 120);
+    let cam = app.camera.as_ref().unwrap().position;
+    assert!((cam.truncate().length() - orbit::USUAL).abs() < 0.05, "{cam}");
+}
+
+/// Up from the wheel, out, walking and looking round: the whole way by the game's own calls.
+#[test]
+fn up_from_the_wheel_the_walk_starts_from_the_cabs_view() {
+    LAST_VIEW.set((None, orbit::USUAL));
+    let mut app = crate::assemble_app(
+        <crate::cli::Args as clap::Parser>::parse_from(["openomsi"]),
+        Default::default(),
+    );
+    app.settings.get_up = true;
+    app.player = Some(bus_with_a_body(DVec3::new(100.0, 200.0, 5.0)));
+    app.view = "driver".into();
+    let cab = DVec3::new(99.4, 204.5, 7.1);
+    app.camera = Some(camera_at(cab));
+    app.get_up();
+    assert_eq!((app.view.as_str(), foot(&app).cam), ("foot", FootCam::Third));
+    let mut last = cab;
+    for _ in 0..240 {
+        frames(&mut app, 1);
+        let now = app.camera.as_ref().unwrap().position;
+        assert!(now.is_finite() && (now - last).length() < 0.6, "{last} -> {now}");
+        last = now;
+    }
+    let heading = foot(&app).heading;
+    app.look_by(75.0, 5.0);
+    frames(&mut app, 5);
+    assert_eq!(foot(&app).heading, heading);
+    let gone = walk(&mut app, KeyCode::KeyW);
+    assert!(gone.length() > 0.6 && facing(&app).dot(gone.normalize()) > 0.99);
+    assert_eq!(foot(&app).seat, None);
+}
+
+/// The jump goes up and comes down without a step, and the animation is told of it.
+#[test]
+fn a_jump_is_one_smooth_curve() {
+    let mut app = on_foot_app();
+    key(&mut app, KeyCode::Space, true);
+    key(&mut app, KeyCode::Space, false);
+    let (mut last, mut top) = (0.0, 0.0f64);
+    for _ in 0..70 {
+        frames(&mut app, 1);
+        let f = foot(&app);
+        assert!((f.lift - last).abs() <= JUMP * DT as f64 + 1e-9);
+        (last, top) = (f.lift, top.max(f.lift));
+    }
+    assert!(top > 0.7 && top < 0.9 && last == 0.0, "{top} {last}");
 }

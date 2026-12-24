@@ -360,7 +360,9 @@ struct MaterialParams {
     // x: [matl_glow] strength (0 = the keyword is not there; the material is its own light -
     // its `t_light` is a greyscale mask of how much shines where, its colour is its own, see
     // the enhanced pass), y an LED panel's share of the `Led glow` ([led_glow_effect],
-    // 1 without it), z [matl_emissive]'s scale (see `emission`), w free
+    // 1 without it), z [matl_emissive]'s scale (see `emission`) or a figure's own lamps'
+    // brightness, w a player figure's kind of surface (`FigureKind`, 08_figure.wgsl; 0 for
+    // everything else), or for such lamps less than 0: -1 less their halo (MaterialExtra::shine)
     glow: vec4<f32>,
     // The PBR factors (openOMSI `[matl_metallic]` and the rest, `PbrFactors`): x metalness,
     // y roughness, z the normal map's strength, w the occlusion map's - each only where its
@@ -373,6 +375,8 @@ struct MaterialParams {
     // texture is in `t_light`, 4 physical units, 8 the instance's slot value scales it, 16
     // that value carries its temperature; its scale is `glow.z`
     emission: vec4<f32>,
+    // a player figure's state (`FigureLook`, see 08_figure.wgsl)
+    figure: array<vec4<f32>, 16>,
 };
 
 // Whether the material's commands set the PBR factor of bit `b` (see `base_color.w`).

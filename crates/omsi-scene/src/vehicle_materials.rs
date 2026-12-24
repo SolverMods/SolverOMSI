@@ -168,6 +168,7 @@ pub(super) fn material_extra(
     specular: [f32; 4],
 ) -> MaterialExtra {
     MaterialExtra {
+        figure: None,
         env_mask,
         no_z_write: ov.iter().any(|o| o.no_z_write),
         writes_depth: false,
@@ -213,6 +214,7 @@ pub(super) fn material_extra(
         pbr: pbr_factors(ov),
         emission: emission_light(ov),
         no_dirt: ov.iter().any(|o| o.no_dirt),
+        shine: [0.0; 2],
     }
 }
 

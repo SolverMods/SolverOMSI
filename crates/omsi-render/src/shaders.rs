@@ -36,6 +36,7 @@ pub(crate) const ENHANCED: &str = concat!(
     include_str!("shaders/enhanced/05_puddles.wgsl"),
     include_str!("shaders/enhanced/06_ground.wgsl"),
     include_str!("shaders/enhanced/07_glass.wgsl"),
+    include_str!("shaders/enhanced/08_figure.wgsl"),
 );
 
 /// The compute pass that skins a human's mesh on the GPU (`render`).
@@ -52,7 +53,7 @@ const SCENE_PARTS: [&str; 9] = [
     "shaders/scene/08_rain_glass.wgsl",
     "shaders/scene/09_vanilla.wgsl",
 ];
-const ENHANCED_PARTS: [&str; 7] = [
+const ENHANCED_PARTS: [&str; 8] = [
     "shaders/enhanced/01_brdf_shadow.wgsl",
     "shaders/enhanced/02_lamps.wgsl",
     "shaders/enhanced/03_surface.wgsl",
@@ -60,6 +61,7 @@ const ENHANCED_PARTS: [&str; 7] = [
     "shaders/enhanced/05_puddles.wgsl",
     "shaders/enhanced/06_ground.wgsl",
     "shaders/enhanced/07_glass.wgsl",
+    "shaders/enhanced/08_figure.wgsl",
 ];
 
 /// A WGSL file as the renderer takes it: the copy compiled in, or with `OMSI_SHADER_HOT`
@@ -274,7 +276,7 @@ mod tests {
         assert_eq!(from_parts, compiled, "the part list must assemble ENHANCED");
         assert_eq!(
             (from_parts.len(), fnv1a(&from_parts)),
-            (164434, 6271803595506618394)
+            (204139, 16046316892752698446)
         );
     }
 
@@ -459,6 +461,8 @@ mod tests {
     /// And a roof hatch's drops moved by the airstream alone, not by their weight (#3490).
     /// And the GLASS and WEATHER_GLASS overrides: no glass code in the opaque pipelines, no
     /// pane rain nor condensation in the dry panes' slot.
+    /// And a player figure's screen, hair and lamps (`08_figure.wgsl`), of either picture.
+    /// and a figure's own lamps held at their colour in every light (`MaterialExtra::shine`).
     /// (with Unix line ends: a Windows checkout may turn the parts' into CRLF, as it did the
     /// single files', and the 0.2.31 release's Windows test failed on that alone)
     #[test]
@@ -467,10 +471,10 @@ mod tests {
             super::SCENE.replace("\r\n", "\n"),
             super::ENHANCED.replace("\r\n", "\n"),
         );
-        assert_eq!((scene.len(), fnv1a(&scene)), (191239, 2562323685277316472));
+        assert_eq!((scene.len(), fnv1a(&scene)), (191789, 6624473180433821788));
         assert_eq!(
             (enhanced.len(), fnv1a(&enhanced)),
-            (164434, 6271803595506618394)
+            (204139, 16046316892752698446)
         );
     }
 }

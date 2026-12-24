@@ -5,6 +5,7 @@
 use glam::{DVec3, Mat4};
 use omsi_sim::view_events::{DriverFrame, FrameSnapshot};
 use omsi_sim::{VehicleInstance, VehicleType};
+use std::sync::Arc;
 
 /// The vehicle a [`super::DriverFigure`] sits in.
 pub trait DriverCar {
@@ -32,6 +33,32 @@ pub trait DriverCar {
             .first()
             .cloned()
     }
+
+    // --- what only a character (`omsi_sim::human::character`) asks for
+
+    /// The type to keep: her cab is read from it, on another thread if need be.
+    fn shared_ty(&self) -> Arc<VehicleType>;
+    /// Whether mesh `i` is drawn now, and its material slot `slot` not faded out.
+    fn drawn(&self, _i: usize, _slot: Option<usize>) -> bool {
+        true
+    }
+    /// The meshes' transforms with every variable `moves` names (a door's) at `value`, where
+    /// the vehicle can say.
+    fn transforms_with(&self, _moves: &dyn Fn(&str) -> bool, _value: f32) -> Option<Vec<Mat4>> {
+        None
+    }
+    /// How many crashes it has had and the energy (J) of the last.
+    fn crashes(&self) -> (u32, f32) {
+        (0, 0.0)
+    }
+    /// How far the road wheels turn each way (radians), where it is known.
+    fn lock(&self) -> Option<f32> {
+        None
+    }
+    /// The sun over the horizon (degrees) and the hour of the day, where they are known.
+    fn sky(&self) -> Option<(f32, f32)> {
+        None
+    }
 }
 
 impl DriverCar for VehicleInstance {
@@ -57,6 +84,47 @@ impl DriverCar for VehicleInstance {
 
     fn anim_factor(&self, i: usize, anim: usize) -> Option<f32> {
         self.animators.get(i)?.anims.get(anim).map(|a| a.0.factor)
+    }
+
+    fn shared_ty(&self) -> Arc<VehicleType> {
+        self.ty.clone()
+    }
+
+    fn drawn(&self, i: usize, slot: Option<usize>) -> bool {
+        self.mesh_props.get(i).is_none_or(|p| {
+            p.visible && slot.is_none_or(|s| p.slot_alpha.get(s).is_none_or(|a| *a > 0.01))
+        })
+    }
+
+    fn transforms_with(&self, moves: &dyn Fn(&str) -> bool, value: f32) -> Option<Vec<Mat4>> {
+        let mut animators = self.animators.clone();
+        for a in &mut animators {
+            for (def, _, state) in a.anims.iter_mut() {
+                let to = if moves(&def.variable) {
+                    value * def.factor + def.offset
+                } else {
+                    state.value
+                };
+                // (as it stands, whatever its variable says now)
+                (state.var, state.value, state.initialized) = (None, to, true);
+                (def.factor, def.offset, def.delay, def.max_speed) = (0.0, to, 0.0, 0.0);
+            }
+        }
+        let mut all: Vec<Mat4> = animators.iter_mut().map(|a| a.update(0.0, &[])).collect();
+        omsi_sim::anim::apply_parents(&animators, &mut all);
+        Some(all)
+    }
+
+    fn crashes(&self) -> (u32, f32) {
+        (self.crashes, self.last_impact)
+    }
+
+    fn lock(&self) -> Option<f32> {
+        Some(self.physics.max_steer_deg.to_radians()).filter(|l| l.is_finite() && *l > 0.1)
+    }
+
+    fn sky(&self) -> Option<(f32, f32)> {
+        Some((self.host.sun_alt, (self.host.clock.time / 3600.0) as f32))
     }
 
     fn seat_travel(&self) -> f32 {
@@ -103,6 +171,24 @@ impl DriverCar for PartCar<'_> {
             .position(|t| std::ptr::eq(t, self.part))?;
         super::part_cab_seat(self.main, k)
     }
+
+    fn shared_ty(&self) -> Arc<VehicleType> {
+        self.part.ty.clone()
+    }
+
+    fn drawn(&self, i: usize, slot: Option<usize>) -> bool {
+        self.part.mesh_props.get(i).is_none_or(|p| {
+            p.visible && slot.is_none_or(|s| p.slot_alpha.get(s).is_none_or(|a| *a > 0.01))
+        })
+    }
+
+    fn crashes(&self) -> (u32, f32) {
+        self.main.crashes()
+    }
+
+    fn sky(&self) -> Option<(f32, f32)> {
+        self.main.sky()
+    }
 }
 
 /// A timetable bus of the traffic's snapshot, as its driver reads it.
@@ -131,5 +217,9 @@ impl DriverCar for SnapshotBus<'_> {
 
     fn mesh_transform(&self, i: usize) -> Option<Mat4> {
         self.snap.driver_transforms(self.bus).get(i).copied()
+    }
+
+    fn shared_ty(&self) -> Arc<VehicleType> {
+        self.bus.ty.clone()
     }
 }

@@ -37,6 +37,8 @@ pub(crate) use menu_lists::dropdown_top_at;
 pub(crate) use menus::{GAME_MENU, MenuLine, on_server};
 #[cfg(windows)]
 pub(crate) use mouse_grab::blank_cursor as mouse_grab_blank;
+#[cfg(test)]
+pub(crate) use mouse_grab::TestWindow;
 pub(crate) use mouse_grab::{GrabMode, MouseGrab, steer_reach as mouse_grab_reach};
 pub(crate) use view::{
     ZOOM_INTENT, ZOOM_INTENT_F1, ZoomHold, cab_look_yaw, chase_orbit_step, drawn_fov, ease_look,

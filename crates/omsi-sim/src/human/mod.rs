@@ -34,6 +34,7 @@ mod contact_tests;
 
 pub mod avatar;
 mod bones;
+pub mod character;
 pub mod clips;
 mod gesture;
 mod hail_look;
@@ -42,6 +43,11 @@ pub use gesture::accessory_hail_arm;
 pub use hail_look::{FullBusHail, HailLook, hail_look_target, visual_hail_action};
 pub use hail_motion::HailWrist;
 pub mod face;
+pub mod drone;
+pub mod figure;
+pub mod hair;
+pub mod hands;
+pub mod tail;
 mod motion;
 mod rig;
 mod skin;
@@ -50,7 +56,7 @@ mod tests;
 
 #[cfg(test)]
 use rig::split_feet;
-pub use rig::{HumanMesh, HumanType, Influence, Joints, Rig};
+pub use rig::{Gait, HumanMesh, HumanType, Influence, Joints, Rig};
 pub use skin::{curl_hands, grip_centres, hand_slot, skin, skin_from, slots_from_omsi};
 
 /// Engine bone ids of `[setbone]`.
@@ -70,7 +76,22 @@ pub const BONE_HAND_R: i32 = -14;
 
 /// Bone transform slots: the thirteen engine bones (id -2 … -14 → slot 0 … 12), the two
 /// feet split off the shins and the toes split off the feet.
-pub const SLOTS: usize = 17;
+pub const SLOTS: usize = 17 + TAIL_SLOTS + HAIR_SLOTS + FINGER_SLOTS;
+/// Tail bones (`[setbone]` ids -21 … -44, `Tail_01` …): a chain off the hips, the last one
+/// a rigid tip. Slots `TAIL0` … of the bone transforms; posed by [`tail::Tail`].
+pub const TAIL_SLOTS: usize = 24;
+pub const TAIL0: usize = 17;
+pub const BONE_TAIL_FIRST: i32 = -21;
+/// Hair bones (`[setbone]` ids -51 … -90, `Pig_L_01` … `Bow_R_01`): the chains off the head
+/// that [`hair::CHAINS`] lists; posed by [`hair::Hair`].
+pub const HAIR_SLOTS: usize = 40;
+pub const HAIR0: usize = TAIL0 + TAIL_SLOTS;
+pub const BONE_HAIR_FIRST: i32 = -51;
+/// Finger bones (`[setbone]` ids -101 … -124, `Finger_L_11` … `Finger_R_43`): per hand (the
+/// left first) four digits of three segments; posed by [`hands`].
+pub const FINGER_SLOTS: usize = 24;
+pub const FINGER0: usize = HAIR0 + HAIR_SLOTS;
+pub const BONE_FINGER_FIRST: i32 = -101;
 const THIGH: [usize; 2] = [0, 1];
 const SHIN: [usize; 2] = [2, 3];
 const UPPER: [usize; 2] = [4, 5];
@@ -86,6 +107,15 @@ const SIDE: [f32; 2] = [-1.0, 1.0];
 
 /// The transform slot of an engine bone id.
 pub fn slot_of(id: i32) -> Option<usize> {
+    if (BONE_TAIL_FIRST - TAIL_SLOTS as i32 + 1..=BONE_TAIL_FIRST).contains(&id) {
+        return Some(TAIL0 + (BONE_TAIL_FIRST - id) as usize);
+    }
+    if (BONE_HAIR_FIRST - HAIR_SLOTS as i32 + 1..=BONE_HAIR_FIRST).contains(&id) {
+        return Some(HAIR0 + (BONE_HAIR_FIRST - id) as usize);
+    }
+    if (BONE_FINGER_FIRST - FINGER_SLOTS as i32 + 1..=BONE_FINGER_FIRST).contains(&id) {
+        return Some(FINGER0 + (BONE_FINGER_FIRST - id) as usize);
+    }
     (BONE_HAND_R..=BONE_OS_L)
         .contains(&id)
         .then(|| (-id - 2) as usize)
@@ -106,8 +136,31 @@ fn bone_id_by_name(name: &str) -> Option<i32> {
         "head" => Some(BONE_HEAD),
         "handl" => Some(BONE_HAND_L),
         "handr" => Some(BONE_HAND_R),
-        _ => None,
+        n => {
+            let nth = |prefix: &str, first: i32, count: usize| {
+                n.strip_prefix(prefix)
+                    .and_then(|k| k.parse::<i32>().ok())
+                    .filter(|k| (1..=count as i32).contains(k))
+                    .map(|k| first - (k - 1))
+            };
+            nth("tail", BONE_TAIL_FIRST, TAIL_SLOTS)
+                .or_else(|| hair::bone_id(n))
+                .or_else(|| finger_id(n))
+        }
     }
+}
+
+/// The bone id of `fingerl11` … `fingerr43`: hand, digit (1 … 4), segment (1 … 3).
+fn finger_id(name: &str) -> Option<i32> {
+    let b = name.strip_prefix("finger")?.as_bytes();
+    let [hand, digit, seg] = *b else { return None };
+    let side = match hand {
+        b'l' => 0,
+        b'r' => 1,
+        _ => return None,
+    };
+    ((b'1'..=b'4').contains(&digit) && (b'1'..=b'3').contains(&seg))
+        .then(|| BONE_FINGER_FIRST - (side * 12 + (digit - b'1') as i32 * 3 + (seg - b'1') as i32))
 }
 
 /// What a human is doing; drives the pose.
@@ -205,6 +258,9 @@ struct Foot {
     /// Floor height sampled at `to` (and where that was).
     to_floor: f64,
     to_sampled: DVec2,
+    /// A character's: the place the stride asks for, and the floor there. Where she can reach may
+    /// lie short of it, on the other side of the edge between.
+    asked: DVec3,
     /// The landing height the swing aims at: follows `to_floor` quickly but never in a
     /// jump (the target crossing the edge of a step changed it by 30-40 cm mid-swing and
     /// the foot snapped up with it), and how long a landing has waited for it.
@@ -213,12 +269,22 @@ struct Foot {
     /// Swing progress 0 … 1 and length (s) of a step not driven by the gait.
     t: f32,
     /// A walking step: the gait's swing progress when the foot left (the swing's own
-    /// progress runs from there to the landing).
+    /// progress runs from there to the landing). Of a character the phase it left at.
     t0: f32,
     dur: f32,
     /// This step belongs to the walk (heel strike and push-off) rather than a shuffle.
     walk: bool,
     lift: f32,
+    /// A character's tip only (see [`PEEL`]): how far it is up already while the pose still
+    /// counts it as standing (1: `lift`), and that this swing began as a step of the walk, even
+    /// if she has stopped since.
+    peel: f32,
+    strode: bool,
+    /// A character's tip that stands higher or lower than the floor there and is on its way to it.
+    uneven: bool,
+    /// A character's in the air: how much of the snap in the middle of its swing it goes without
+    /// (0 none … 1 all), its stride being hurried already.
+    quick: f32,
 }
 
 impl Foot {
@@ -236,12 +302,17 @@ impl Foot {
             to_yaw: 0.0,
             to_floor: 0.0,
             to_sampled: DVec2::splat(f64::MAX),
+            asked: DVec3::MAX,
             land_z: 0.0,
             land_wait: 0.0,
             t: 0.0,
             dur: 0.4,
             walk: false,
             lift: 0.05,
+            peel: 0.0,
+            strode: false,
+            uneven: false,
+            quick: 0.0,
         }
     }
 }
@@ -256,6 +327,9 @@ pub struct Pose {
     heading: f64,
     /// Gait cycle (0 … 1, the left heel strikes at 0) and whether the gait drives the feet.
     phase: f32,
+    /// How far a character's body still is from there in its own swing (strides), see
+    /// `Pose::set_phase`.
+    slip: f32,
     gait: bool,
     /// Walking weight for the upper body (0 … 1), smoothed ground speed (m/s), forward
     /// acceleration (m/s²) and turning rate (deg/s).
@@ -309,6 +383,14 @@ pub struct Pose {
     idle_to: Idle,
     idle_mix: f32,
     idle_t: f32,
+    /// The ways of standing this figure takes (a bit per [`Idle`], see `Idle::bit`), and
+    /// how long it keeps one (1: as everybody).
+    idle_allowed: u8,
+    idle_pace: f32,
+    /// Seated, the hands' place on the thighs moved: out to the side (m), along the thigh
+    /// (a part of it, towards the knee positive) and up (m) - for a figure whose hands or
+    /// lap are not a person's (something lies on it).
+    pub lap_shift: Vec3,
     /// Steps taken to catch up with a foot left behind, and frames a foot had to be pulled
     /// in (for the tests).
     catch_ups: u32,
@@ -336,6 +418,24 @@ pub enum Idle {
 }
 
 impl Idle {
+    pub const ALL: [Idle; 6] = [Idle::Hang, Idle::Clasped, Idle::Behind, Idle::Crossed, Idle::HandOnHip, Idle::Phone];
+
+    pub fn bit(self) -> u8 {
+        1 << Idle::ALL.iter().position(|i| *i == self).unwrap_or(0)
+    }
+
+    pub fn by_name(name: &str) -> Option<Idle> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "hang" => Some(Idle::Hang),
+            "clasped" => Some(Idle::Clasped),
+            "behind" => Some(Idle::Behind),
+            "crossed" => Some(Idle::Crossed),
+            "hip" => Some(Idle::HandOnHip),
+            "phone" => Some(Idle::Phone),
+            _ => None,
+        }
+    }
+
     /// A way of standing for the random number `r` (0 … 1), as often as people stand so.
     fn pick(r: f32) -> Idle {
         match r {
@@ -465,8 +565,48 @@ const MAX_DROP: f32 = 0.12;
 /// floor and steps over first.
 const STRANDED: f32 = 0.5;
 
+/// A character goes on two tips, not on feet that roll and rise at the heel: with the tip on the
+/// floor to the end, the leg behind her is pulled straight, and the knee jumps forward the moment
+/// it is let go. So the tip comes off the floor this share of a stride before its swing begins,
+/// straight up and slowly at first.
+const PEEL: f32 = 0.08;
+
+/// How high a character's tip is (1 at the most) at `t` (0 … 1) of its swing, less than 0 while
+/// it only peels off the floor, `over` being how long that takes: from rest without a jerk, up
+/// early, then a long low reach.
+pub(super) fn tip_rise(t: f32, over: f32) -> f32 {
+    const TOP: f32 = 0.397;
+    if t < TOP {
+        (PI * 0.5 * ((t + over) / (TOP + over)).max(0.0))
+            .sin()
+            .powi(2)
+    } else {
+        (PI * t.min(1.0).powf(0.75)).sin().max(0.0)
+    }
+}
+
+/// How long the tip takes to peel off the floor, in swings (see [`tip_rise`]).
+pub(super) fn peel_time(beta: f32) -> f32 {
+    PEEL / (1.0 - beta).max(0.2)
+}
+
+/// How far (degrees) a character turns over a tip that stands before it turns with her.
+const TWIST: f64 = 35.0;
+
+/// The longest frame (s) a character's feet take in one go.
+const LONG: f32 = 0.034;
+
+/// The least time (s) a character's leg takes to come forward.
+const SWING: f32 = 0.23;
+
+/// And how fast (m/s) it does so at the most, over the floor.
+const FASTEST: f32 = 6.5;
+
 /// Share of a gait cycle a foot is on the floor.
-fn stance_fraction(speed: f32) -> f32 {
+fn stance_fraction(rig: &Rig, speed: f32) -> f32 {
+    if let Some(g) = &rig.gait {
+        return g.stance;
+    }
     let walk = (0.64 - 0.05 * (speed - 0.8)).clamp(0.57, 0.7);
     // running: the foot is down for well under half the stride, with a flight between
     walk + (0.38 - walk) * run_factor(speed)
@@ -480,20 +620,20 @@ pub fn run_factor(speed: f32) -> f32 {
 /// Foot pitch while planted during the walk (degrees, toes up positive): the heel strikes
 /// with the toes up and rolls down, the foot lies flat, then the heel rises until the toes
 /// push off.
-fn stance_pitch(u: f32, beta: f32, walk: f32) -> f32 {
-    let heel = heel_pitch(walk) * (1.0 - smoothstep(0.0, 0.11, u));
-    heel + toe_pitch(u, beta, walk)
+fn stance_pitch(rig: &Rig, u: f32, beta: f32, walk: f32) -> f32 {
+    let heel = heel_pitch(rig, walk) * (1.0 - smoothstep(0.0, 0.11, u));
+    heel + toe_pitch(rig, u, beta, walk)
 }
 
 /// Foot pitch at heel strike (degrees, toes up).
-fn heel_pitch(walk: f32) -> f32 {
-    16.0 * walk.clamp(0.3, 1.0)
+fn heel_pitch(rig: &Rig, walk: f32) -> f32 {
+    rig.gait.map_or(16.0, |g| g.land_pitch) * walk.clamp(0.3, 1.0)
 }
 
-fn toe_pitch(u: f32, beta: f32, walk: f32) -> f32 {
+fn toe_pitch(rig: &Rig, u: f32, beta: f32, walk: f32) -> f32 {
     let from = beta - 0.28;
     let t = ((u - from) / (beta - from)).clamp(0.0, 1.0);
-    -48.0 * walk.clamp(0.25, 1.0) * t * t
+    rig.gait.map_or(-48.0, |g| g.push_pitch) * walk.clamp(0.25, 1.0) * t * t
 }
 
 /// Limit a rotation to `max` radians.

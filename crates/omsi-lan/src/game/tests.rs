@@ -475,3 +475,24 @@ fn a_dedicated_server_runs_a_players_bus_scripts_every_fourth_step_with_their_ti
         }
     }
 }
+
+/// Another player keeps the figure they chose while their bus is drawn between two of their
+/// states, and one on foot without a bus of their own names theirs too.
+#[test]
+fn a_players_figure_is_kept_between_their_states_and_without_a_bus() {
+    let figure = "Humans/Drone/drone_driver.hum";
+    let newest = Pose {
+        name: "V".into(),
+        figure: figure.into(),
+        ..Default::default()
+    };
+    let mut between = Pose {
+        x: 3.0,
+        ..Default::default()
+    };
+    name_newest(&mut between, &newest);
+    assert_eq!((between.figure.as_str(), between.name.as_str(), between.x), (figure, "V", 3.0));
+    let args = LanConfig::default();
+    let mine = my_pose(&mut LanGame::default(), None, Some(Path::new(figure)), &args, None, 0);
+    assert_eq!((mine.figure.as_str(), mine.has_vehicle()), (figure, false));
+}

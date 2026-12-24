@@ -35,7 +35,8 @@ impl PeopleSim {
                 let d = r.join(&group);
                 for (n, _) in omsi_cfg::vfs::list_dir(&d).unwrap_or_default() {
                     let lower = n.to_string_lossy().to_ascii_lowercase();
-                    if !lower.ends_with(".hum") || lower.contains("driver") {
+                    // (nor the player's own figure, `omsi_scene::driver::own`)
+                    if !lower.ends_with(".hum") || lower.contains("driver") || lower == "j_murderdrones.hum" {
                         continue;
                     }
                     if seen.insert(format!(

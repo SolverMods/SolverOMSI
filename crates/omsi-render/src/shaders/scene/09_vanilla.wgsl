@@ -300,6 +300,10 @@ fn shade_vanilla(in: FsIn, puddle_weight: ptr<function, f32>, eye: vec3<f32>) ->
         let le = srgb_encode(lit);
         lit = srgb_decode(le + srgb_encode(min(own, vec3<f32>(1.0))) * (vec3<f32>(1.0) - le));
     }
+    if (RICH && material.glow.w > 0.5) {
+        // a player figure: its screen, its lamps and their light (08_figure.wgsl)
+        lit = figure_plain(figure_kind(), in.local, in.uv, length(fwidth(in.uv)) * 0.2, n, v_eye, lit, tex.rgb);
+    }
     if (pbr_lit) {
         // The PBR surface's reflection of the sun, the map's lamps and the sky (or its
         // [matl_envmap] sphere map), added in linear light: GGX, as Enhanced reflects them

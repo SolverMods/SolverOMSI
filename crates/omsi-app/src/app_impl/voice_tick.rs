@@ -31,6 +31,10 @@ impl App {
             }
             if let Some(mut v) = self.sound.voice.take() {
                 v.stop(self.sound.audio.as_ref());
+                self.gfx.sim_view.lan.hear(|_| None);
+                if let Some(d) = self.player.as_mut().and_then(|p| p.driver.as_mut()) {
+                    d.talking = None;
+                }
             }
             return;
         }
@@ -66,6 +70,25 @@ impl App {
             held,
             &self.sound.voice_mutes,
         );
+        // the lips of whoever speaks, the player's own included
+        let loud = |db: f32| ((db + 48.0) / 36.0).clamp(0.0, 1.0);
+        let others: Vec<(u32, f32)> = chat
+            .status
+            .talkers
+            .iter()
+            .map(|t| (t.id, loud(t.level_db)))
+            .collect();
+        let own = chat
+            .status
+            .transmitting
+            .map(|_| loud(chat.status.mic_level_db));
+        self.gfx
+            .sim_view
+            .lan
+            .hear(|id| others.iter().find(|t| t.0 == id).map(|t| t.1));
+        if let Some(d) = self.player.as_mut().and_then(|p| p.driver.as_mut()) {
+            d.talking = own;
+        }
     }
 
     /// Is the bindable talk key `action` (`voice_nearby`, `voice_radio` in Controls) held right

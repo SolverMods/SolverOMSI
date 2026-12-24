@@ -1644,7 +1644,7 @@ impl LanSession {
         name: &str,
         world: WorldInfo,
     ) -> std::io::Result<LanSession> {
-        let socket = UdpSocket::bind(("0.0.0.0", 0))?;
+        let socket = UdpSocket::bind((host_ports::own_address(), 0))?;
         socket.set_nonblocking(true)?;
         let mut s = LanSession::new(socket, Role::Client, name, world);
         if addrs.len() == 1 {
@@ -1724,7 +1724,7 @@ impl LanSession {
         world: WorldInfo,
         wait: Duration,
     ) -> std::io::Result<Option<LanSession>> {
-        let socket = UdpSocket::bind(("0.0.0.0", 0))?;
+        let socket = UdpSocket::bind((host_ports::own_address(), 0))?;
         socket.set_broadcast(true)?;
         socket.set_read_timeout(Some(Duration::from_millis(200)))?;
         let started = Instant::now();
@@ -3206,6 +3206,9 @@ impl LanSession {
                         info.bus.clone()
                     }
                 );
+            }
+            if !peer.has_info || peer.pose.figure != info.figure {
+                log::info!("LAN: player {id}'s figure is '{}'", info.figure);
             }
             peer.pose.set_info(&info);
             peer.has_info = true;

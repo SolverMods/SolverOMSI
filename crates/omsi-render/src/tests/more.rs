@@ -2157,6 +2157,59 @@ fn display_behind_a_pane_keeps_its_pixel_contrast() {
     }
 }
 
+/// The screen mask tells a figure's own lamps (`MaterialExtra::shine`) from everything else. An
+/// LED panel behind the player's bus's misted glass is none: it is graded with the picture
+/// around it, however thick the mist (taken for a lamp, it was twice as bright behind a thick one).
+/// And such a lamp has by night, dark all round, the colour it has by day.
+#[test]
+#[ignore = "requires a graphics adapter; run with --ignored on a GPU host"]
+fn only_a_figures_own_lamps_are_graded_as_such() {
+    let mut renderer = smoke_test_renderer();
+    let mut scene = renderer.new_scene();
+    let quad = |half: f32| MeshData {
+        positions: vec![Vec3::new(-half, 0.0, -half), Vec3::new(half, 0.0, -half), Vec3::new(half, 0.0, half), Vec3::new(-half, 0.0, half)],
+        normals: vec![-Vec3::Y; 4],
+        uvs: vec![glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::ONE, glam::Vec2::Y],
+        ranges: vec![(0, 6, 0)],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        one_sided: false,
+    };
+    let (wide, small) = (renderer.add_mesh(&mut scene, &quad(3.0)), renderer.add_mesh(&mut scene, &quad(1.0)));
+    let mut plain = |r: &mut Renderer, rgba: [u8; 4], alpha, extra| {
+        let t = r.add_texture(&mut scene, &omsi_texture::Image { width: 1, height: 1, rgba: rgba.to_vec(), has_alpha: rgba[3] < 255 }, false);
+        r.add_material_extra(&mut scene, Some(t), alpha, [1.0; 4], false, None, None, None, None, [0.0; 3], extra)
+    };
+    let panel = plain(&mut renderer, [120, 70, 20, 255], AlphaMode::Blend, MaterialExtra { screen: true, led: true, ..Default::default() });
+    let pane = plain(&mut renderer, [10, 12, 14, 30], AlphaMode::Blend, MaterialExtra { glass: true, no_z_write: true, ..Default::default() });
+    let eye = plain(&mut renderer, [40, 180, 200, 255], AlphaMode::Opaque, MaterialExtra { shine: [1.0, 0.5], solid: true, ..Default::default() });
+    let wall = plain(&mut renderer, [90, 90, 90, 255], AlphaMode::Opaque, MaterialExtra::default());
+    let camera = Camera { position: DVec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0, near: 0.1, far: 100.0 };
+    let day = Lighting { enhanced: true, shadows: false, detail: false, fog_density: 0.0, ..Default::default() };
+    let night = Lighting { sun_dir: -Vec3::Z, sun_intensity: 0.0, night: 1.0, led_glow: 0.15, ..day.clone() };
+
+    renderer.add_instance(&mut scene, wide, DVec3::Y * 4.5, Mat4::IDENTITY, vec![wall]);
+    let shown = renderer.add_instance(&mut scene, small, DVec3::Y * 4.0, Mat4::IDENTITY, vec![eye]);
+    let at = |i: &[u8], x: usize, y: usize| [0, 1, 2].map(|c| i[(y * 128 + x) * 4 + c]);
+    let by_day = at(&renderer.render_to_image(&mut scene, 128, 128, &camera, &day).unwrap(), 64, 64);
+    let by_night = at(&renderer.render_to_image(&mut scene, 128, 128, &camera, &night).unwrap(), 64, 64);
+    // (green and blue: the red it hardly has takes the glow of the wall around)
+    let off = (1..3).map(|c| by_day[c].abs_diff(by_night[c])).max().unwrap();
+    assert!(off <= 24, "a lamp of its own: {by_day:?} by day, {by_night:?} by night");
+
+    renderer.set_material(&mut scene, shown, 0, panel);
+    renderer.add_instance(&mut scene, wide, DVec3::Y * 3.9, Mat4::IDENTITY, vec![pane]);
+    // (the pane is the windscreen of a bus the camera sits in)
+    let mut behind = |mist: f32| {
+        let l = Lighting { inside: Some((DVec3::ZERO, 0.0, [8.0, 8.0, 8.0, 0.0, 0.0, 0.0])), condensation: [mist, 0.0, 0.0, 0.0], ..night.clone() };
+        at(&renderer.render_to_image(&mut scene, 128, 128, &camera, &l).unwrap(), 64, 64)
+    };
+    let clear = behind(0.0);
+    for mist in [0.4, 0.8, 1.5, 3.0] {
+        let p = behind(mist);
+        assert!(p[1] <= clear[1].saturating_add(4), "mist {mist} brightens the panel behind it: {clear:?} to {p:?}");
+    }
+}
+
 #[test]
 fn a_texture_the_card_refuses_is_drawn_plain_without_cutting_the_texture_budget() {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();

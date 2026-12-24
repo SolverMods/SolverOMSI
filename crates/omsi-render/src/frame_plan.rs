@@ -674,6 +674,8 @@ impl MaterialUniform {
             self.pbr.iter().any(|&f| f != 0.0) || self.base_color[3] != 0.0
         };
         material_data
+            // (a player figure's surfaces, `FigureKind`)
+            || self.glow[3] > 0.5
             || self.is_glass_pane()
             || (self.params[0] > 1.5
                 && self.bump[2] > 0.5

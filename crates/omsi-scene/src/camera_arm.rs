@@ -19,6 +19,9 @@
 use crate::{ObjectType, World};
 use glam::{DVec3, Mat4, Vec3};
 
+mod solids;
+pub use solids::Solids;
+
 /// How far the camera keeps from what it hits (m): a little more than the near plane.
 const MARGIN: f64 = 0.4;
 /// How far apart the side rays run from the middle one (m).
@@ -41,6 +44,10 @@ const MIN_WIDTH: f32 = 2.0;
 /// Opaque surface area over the area of the bounding shell below which a type is mostly
 /// air (a mast with a boom, a tree's trunk under its crown).
 const MIN_FILL: f32 = 0.25;
+/// And the same for the camera that follows a walker (`Solids`), which is nearer to things and
+/// lower: a garden wall, a kiosk, a hedge of solid triangles, a parked car.
+const NEAR_HEIGHT: f32 = 0.9;
+const NEAR_WIDTH: f32 = 0.6;
 
 /// `OMSI_DEBUG_CAMERA`: 1 logs the types and what stops the arm, 2 also every frame's arm.
 pub fn debug_level() -> u32 {
@@ -61,6 +68,8 @@ pub fn debug() -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct BlockerShape {
     pub blocks: bool,
+    /// Whether it stops the camera that follows a walker.
+    pub near: bool,
     /// Bounds of the solid triangles in the object's own frame.
     pub lo: Vec3,
     pub hi: Vec3,
@@ -201,6 +210,33 @@ impl TriBvh {
 }
 
 impl BlockerShape {
+    /// The solid triangles of `ot`, whose shape this is.
+    fn tree(&self, ot: &ObjectType) -> &TriBvh {
+        self.bvh.get_or_init(|| {
+            let mut tris = Vec::new();
+            for ((mesh, _, _), slots) in ot.meshes.iter().zip(&self.solid) {
+                for &(first, count, slot) in &mesh.ranges {
+                    if !slots.get(slot as usize).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let Some(ix) = mesh.indices.get(first as usize..(first + count) as usize) else {
+                        continue;
+                    };
+                    for t in ix.chunks_exact(3) {
+                        if let (Some(a), Some(b), Some(c)) = (
+                            mesh.positions.get(t[0] as usize),
+                            mesh.positions.get(t[1] as usize),
+                            mesh.positions.get(t[2] as usize),
+                        ) {
+                            tris.push([*a, *b, *c]);
+                        }
+                    }
+                }
+            }
+            TriBvh::build(tris)
+        })
+    }
+
     /// The farthest a solid point lies from the object's origin in the ground plane.
     pub fn radius(&self) -> f64 {
         let x = self.lo.x.abs().max(self.hi.x.abs()) as f64;
@@ -271,12 +307,15 @@ pub fn classify(ot: &ObjectType) -> BlockerShape {
         && size.x.max(size.y) >= MIN_WIDTH
         && size.x.min(size.y) >= 0.1
         && fill >= MIN_FILL;
+    shape.near = size.z >= NEAR_HEIGHT && size.x.max(size.y) >= NEAR_WIDTH && fill >= MIN_FILL;
     if debug() {
         log::info!(
             "camera: {} {} ({tris} solid triangles, {:.1} x {:.1} x {:.1} m, fill {fill:.2})",
             ot.sco.path.display(),
             if shape.blocks {
                 "blocks"
+            } else if shape.near {
+                "blocks a walker's"
             } else {
                 "lets through"
             },
@@ -292,6 +331,8 @@ pub fn classify(ot: &ObjectType) -> BlockerShape {
 #[derive(Clone)]
 pub struct Blocker {
     pub ty: std::sync::Weak<ObjectType>,
+    /// The placed object's key, as its collision box has it (`Obb::id`).
+    pub key: i64,
     pub pos: DVec3,
     pub xf: Mat4,
     pub radius: f64,
@@ -321,30 +362,7 @@ fn ray_object(
     if t0 > max as f32 || t1 < 0.0 {
         return None;
     }
-    let bvh = shape.bvh.get_or_init(|| {
-        let mut tris = Vec::new();
-        for ((mesh, _, _), slots) in ot.meshes.iter().zip(&shape.solid) {
-            for &(first, count, slot) in &mesh.ranges {
-                if !slots.get(slot as usize).copied().unwrap_or(false) {
-                    continue;
-                }
-                let Some(ix) = mesh.indices.get(first as usize..(first + count) as usize) else {
-                    continue;
-                };
-                for t in ix.chunks_exact(3) {
-                    if let (Some(a), Some(b), Some(c)) = (
-                        mesh.positions.get(t[0] as usize),
-                        mesh.positions.get(t[1] as usize),
-                        mesh.positions.get(t[2] as usize),
-                    ) {
-                        tris.push([*a, *b, *c]);
-                    }
-                }
-            }
-        }
-        TriBvh::build(tris)
-    });
-    bvh.ray(o, d, max as f32).map(|t| t as f64)
+    shape.tree(ot).ray(o, d, max as f32).map(|t| t as f64)
 }
 
 /// Entry and exit parameter of a ray through an axis-aligned box.
@@ -403,6 +421,24 @@ pub fn lift_pivot(world: &World, pivot: DVec3) -> DVec3 {
     }
 }
 
+/// How a camera keeps clear: how far from what it hits and from the ground, how far apart the
+/// side rays run, and the shortest arm it takes (m).
+#[derive(Debug, Clone, Copy)]
+pub struct Clear {
+    pub margin: f64,
+    pub probe: f64,
+    pub ground: f64,
+    pub least: f64,
+}
+
+impl Clear {
+    /// Round a vehicle.
+    pub const VEHICLE: Clear = Clear { margin: MARGIN, probe: PROBE, ground: GROUND_CLEARANCE, least: ARM_MIN };
+    /// Behind somebody on foot: closer to everything, and right up to them where there is no
+    /// room.
+    pub const WALKER: Clear = Clear { margin: 0.2, probe: 0.16, ground: 0.25, least: 0.0 };
+}
+
 /// How far the camera may go from `pivot` along the unit vector `dir` (at most `want`):
 /// the nearest hit of the five rays with scenery, less the margin, and the point where the
 /// middle ray comes within [`GROUND_CLEARANCE`] of the ground. `right`/`up` span the plane
@@ -415,13 +451,26 @@ pub fn free_length(
     up: DVec3,
     want: f64,
 ) -> f64 {
-    let reach = want + MARGIN;
+    free_length_with(world, pivot, dir, right, up, want, Clear::VEHICLE)
+}
+
+/// [`free_length`] with the clearances of `clear`.
+pub fn free_length_with(
+    world: &World,
+    pivot: DVec3,
+    dir: DVec3,
+    right: DVec3,
+    up: DVec3,
+    want: f64,
+    clear: Clear,
+) -> f64 {
+    let reach = want + clear.margin;
     let offsets = [
         DVec3::ZERO,
-        right * PROBE,
-        -right * PROBE,
-        up * PROBE,
-        -up * PROBE,
+        right * clear.probe,
+        -right * clear.probe,
+        up * clear.probe,
+        -up * clear.probe,
     ];
     let ends: Vec<DVec3> = offsets
         .iter()
@@ -464,7 +513,7 @@ pub fn free_length(
             }
         }
     }
-    let mut free = free - MARGIN;
+    let mut free = free - clear.margin;
     // The ground under the middle ray, in quarter-metre steps and then narrowed down. A face
     // counts up to the clearance above the point: in one step the ray and a slope cannot
     // move by more than that band, so a hillside is never stepped over, while a roof well
@@ -472,8 +521,8 @@ pub fn free_length(
     let below = |t: f64| -> bool {
         let p = pivot + dir * t;
         world
-            .camera_ground(p.x, p.y, p.z + GROUND_CLEARANCE)
-            .map(|g| p.z < g + GROUND_CLEARANCE)
+            .camera_ground(p.x, p.y, p.z + clear.ground)
+            .map(|g| p.z < g + clear.ground)
             .unwrap_or(false)
     };
     let step = 0.25;
@@ -500,7 +549,7 @@ pub fn free_length(
                         q.y,
                         q.z,
                         world
-                            .camera_ground(q.x, q.y, q.z + GROUND_CLEARANCE)
+                            .camera_ground(q.x, q.y, q.z + clear.ground)
                             .unwrap_or(f64::NAN)
                     ));
                 }
@@ -514,7 +563,7 @@ pub fn free_length(
             t + step
         };
     }
-    let free = free.clamp(ARM_MIN.min(want), want);
+    let free = free.clamp(clear.least.min(want), want);
     if debug() {
         static LAST: std::sync::Mutex<Option<(i64, String)>> = std::sync::Mutex::new(None);
         let key = (

@@ -54,7 +54,8 @@ pub fn skin(
 /// round as its distance from the knuckles reaches, so that the fingers wrap the bar from
 /// the back of the hand to the palm. The rest pose stays: the hands lie palm down along the
 /// arms, the thumbs (which sit before the knuckles) are left as they are. Returns positions
-/// and normals per mesh, for [`skin_from`].
+/// and normals per mesh, for [`skin_from`]. A type whose fingers have bones of their own keeps
+/// its rest: they close by those (see [`super::hands::Hands::hold`]).
 pub fn curl_hands(ty: &HumanType, radius: f32) -> Vec<(Vec<Vec3>, Vec<Vec3>)> {
     let rig = &ty.rig;
     let hand_len = (ty.joints.finger - ty.joints.hand)
@@ -65,6 +66,9 @@ pub fn curl_hands(ty: &HumanType, radius: f32) -> Vec<(Vec<Vec3>, Vec<Vec3>)> {
         .iter()
         .map(|m| (m.data.positions.clone(), m.data.normals.clone()))
         .collect();
+    if ty.hands.is_some() {
+        return out;
+    }
     for side in 0..2 {
         let slot = HAND[side] as u8;
         let w = rig.wrist[side];

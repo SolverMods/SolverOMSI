@@ -532,7 +532,8 @@ pub const LAMP_CODE_STRIDE: u32 = 64;
 /// The enhanced pass's second target: r is 1 where the bus's own screens are
 /// (`MaterialExtra::screen`), 0 elsewhere - the glow takes no light from them and FXAA
 /// passes them through; g is 1 on an LED panel's own dots (`MaterialExtra::led`), which the
-/// glow's source keeps and multiplies up (see `post.wgsl`). b carries the puddle's
+/// glow's source keeps and multiplies up (see `post.wgsl`); a figure's own lamps
+/// (`MaterialExtra::shine`) have g 1 and an r of 0.55 to 0.85. b carries the puddle's
 /// reflected-light weight; a is blend coverage. Sharing this attachment avoids another
 /// geometry pass or a full normal/material buffer just for water.
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

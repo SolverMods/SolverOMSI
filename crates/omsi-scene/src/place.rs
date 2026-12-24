@@ -445,9 +445,10 @@ impl World {
             }
             // what the outside camera cannot pass through: houses, walls, shelters, canopies
             // (surface objects too - a petrol station is a drivable [surface] with a roof)
-            if let Some(shape) = ot.camera_shape() {
+            if let Some(shape) = ot.solid_shape() {
                 state.blockers.push(crate::camera_arm::Blocker {
                     ty: Arc::downgrade(&ot),
+                    key: o.key,
                     pos,
                     xf,
                     radius: shape.radius(),

@@ -327,6 +327,8 @@ pub enum WorldUpdate {
 #[derive(Default)]
 pub struct LanGame {
     pub remotes: hashbrown::HashMap<u32, RemoteVehicle>,
+    /// The figure the others were told last to draw for our player (`Pose::figure`).
+    told_figure: Option<String>,
     pending_sounds: Vec<(omsi_net::sounds::Incoming, f32)>,
     /// What the last tick did to them that the view has to follow (taken by it).
     pub drawn: RemoteChanges,
@@ -774,7 +776,20 @@ pub fn my_pose(
     duty: Option<(&str, &str)>,
     riders: usize,
 ) -> Pose {
-    let Some(v) = p else { return Pose::default() };
+    let figure = figure
+        .map(|f| match f.is_relative() {
+            // (named as every installation has it)
+            true => f.to_string_lossy().replace('\\', "/"),
+            false => content_relative(f, &args.root),
+        })
+        .unwrap_or_default();
+    // (without a bus the others see a walker: the figure all the same)
+    let Some(v) = p else {
+        return Pose {
+            figure,
+            ..Pose::default()
+        };
+    };
     let table = sync_table(game, v);
     let val = |n: &str| v.var(n).unwrap_or(0.0);
     let on = |n: &str| val(n) > 0.5;
@@ -849,9 +864,7 @@ pub fn my_pose(
         tour: String::new(),
         texts,
         freetex,
-        figure: figure
-            .map(|f| content_relative(f, &args.root))
-            .unwrap_or_default(),
+        figure,
         length: fp.length.max(bb[1]),
         width: bb[0],
         box_offset,
@@ -1782,6 +1795,19 @@ pub struct Sent {
     gone: Vec<u32>,
 }
 
+/// Who they are and what their bus shows is the newest state's (`pose`) in one between two (`ip`).
+fn name_newest(ip: &mut Pose, pose: &Pose) {
+    ip.name = pose.name.clone();
+    ip.bus = pose.bus.clone();
+    ip.table = pose.table;
+    ip.line = pose.line.clone();
+    ip.destination = pose.destination.clone();
+    ip.texts = pose.texts.clone();
+    ip.freetex = pose.freetex.clone();
+    // (left out, everybody was drawn as one of the map's drivers, whatever figure they had)
+    ip.figure = pose.figure.clone();
+}
+
 /// LAN play, once a frame, first half: send our bus, answer joining players (with our
 /// bus and `cars`, the host's AI cars' footprints) and take our vehicle's variables to the
 /// others. The game then mirrors the shared world (omsi-app's `lan_world`) and calls
@@ -1808,6 +1834,13 @@ pub fn tick_send(
         duty,
         frame.riders,
     );
+    if lan.connected || lan.role == Role::Host {
+        // (once for each: which figure the others are asked to draw)
+        if game.told_figure.as_deref() != Some(mine.figure.as_str()) {
+            log::info!("LAN: our figure for the others: '{}'", mine.figure);
+            game.told_figure = Some(mine.figure.clone());
+        }
+    }
     mine.tour = frame.tour.clone().unwrap_or_default();
     mine.walker = frame.walker;
     // (only while driving: on foot or as a passenger the radio key does nothing)
@@ -2105,14 +2138,7 @@ pub fn tick_receive(
         }
         match rv.interpolated() {
             Some(mut ip) => {
-                // (who they are, what their bus shows: the newest state's)
-                ip.name = pose.name.clone();
-                ip.bus = pose.bus.clone();
-                ip.table = pose.table;
-                ip.line = pose.line.clone();
-                ip.destination = pose.destination.clone();
-                ip.texts = pose.texts.clone();
-                ip.freetex = pose.freetex.clone();
+                name_newest(&mut ip, &pose);
                 drive_remote(rv, &ip, dt, true, args.server);
             }
             None => drive_remote(rv, &pose, dt, false, args.server),

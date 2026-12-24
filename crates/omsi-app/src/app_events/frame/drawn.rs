@@ -3,9 +3,15 @@ use crate::on_foot::AVATAR_KEY;
 use omsi_sim::people::{BusId, remote_bus_player};
 
 impl App {
-    pub(super) fn frame_drawn(&mut self) {
+    pub(super) fn frame_drawn(&mut self, dt: f32) {
         let sim = self.player_to_drawn_pose();
         let behind = self.traffic_drawn_behind();
+        // (the people move in the game's own ticks)
+        let people_behind = if self.paused {
+            0.0
+        } else {
+            self.fixed_tick.behind()
+        };
         if let (Some(r), Some(scene)) = (self.renderer.as_ref(), self.scene.as_mut()) {
             if let Some(t) = self.session.traffic.as_mut() {
                 t.sim.show_between_at(behind);
@@ -35,6 +41,16 @@ impl App {
                 .sim_view
                 .people
                 .follow_buses(vehicle_of, avatar, r, scene);
+            if let (Some(w), Some(cam)) = (self.world.as_deref(), self.camera.as_ref()) {
+                let shown = crate::view_sync::people::Shown {
+                    world: w,
+                    renderer: r,
+                    camera: cam.position,
+                    behind: people_behind as f64,
+                    vehicle_of: &vehicle_of,
+                };
+                self.gfx.sim_view.people.draw(&shown, scene);
+            }
             if let (Some(h), Some(w), Some(p)) = (
                 self.session.humans.as_mut(),
                 self.world.as_ref(),
@@ -56,6 +72,9 @@ impl App {
             ) {
                 cam.position = eye + d;
             }
+        }
+        self.foot_camera(dt);
+        if let (Some(r), Some(scene)) = (self.renderer.as_ref(), self.scene.as_mut()) {
             if let Some(t) = self.session.traffic.as_mut() {
                 t.sim.show_actual();
             }

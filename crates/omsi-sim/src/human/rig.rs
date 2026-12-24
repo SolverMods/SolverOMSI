@@ -100,6 +100,38 @@ pub struct Rig {
     pub walk_step: f32,
     pub arm_swing: f32,
     pub hip_sway: f32,
+    /// A character's own way of putting her feet; `None`: as people do.
+    pub gait: Option<Gait>,
+}
+
+/// A gait of a character's own (see [`super::character`]) at the speed of the moment, in place of
+/// the rules by which people walk: those have feet in shoes, which roll from the heel over the
+/// ball to the toes, while a character may go on two flat tips and in a manner of her own. What
+/// she does with the body over the legs is not in here, she adds it herself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gait {
+    /// Length of a step (m), and the most of them in a second.
+    pub step: f32,
+    pub max_cadence: f32,
+    /// Share of a stride a foot is on the floor; under a half there is a flight between.
+    pub stance: f32,
+    /// How far out from the middle each foot is put down (m): 0 on one line, less crosses over.
+    pub track: f32,
+    /// Share of the way covered during a stance that lies in front of the hips.
+    pub ahead: f32,
+    /// How far the toes point outwards (degrees).
+    pub turn_out: f32,
+    /// How high a foot comes up in the air (m).
+    pub lift: f32,
+    /// The foot's pitch (degrees, toes up positive): as it lands, as it pushes off, and against
+    /// the shin in the air. All nothing: a peg, put down and picked up flat.
+    pub land_pitch: f32,
+    pub push_pitch: f32,
+    pub swing_pitch: f32,
+    /// How much of its way a foot in the air makes in the middle of its time (0 … 1).
+    pub snap: f32,
+    /// The lean of the trunk at a steering wheel (degrees).
+    pub wheel_lean: f32,
 }
 
 impl Rig {
@@ -261,6 +293,7 @@ impl Rig {
             } else {
                 1.0
             },
+            gait: None,
         }
     }
 
@@ -290,6 +323,9 @@ impl Rig {
     /// keep one pace when walking slowly; never with a step longer than the legs allow.
     pub fn cadence(&self, speed: f32) -> f32 {
         let v = speed.max(0.05);
+        if let Some(g) = &self.gait {
+            return (v / g.step.max(0.05)).min(g.max_cadence);
+        }
         let f = v / (self.walk_step * (v / 1.2).min(1.0));
         f.max(v / (0.8 * self.leg())).min(3.4)
     }
@@ -314,6 +350,19 @@ pub struct HumanType {
     /// An imported avatar's face: which blend shape of `meshes[0]` makes which expression.
     pub face: Option<super::face::FaceRig>,
     pub biped: Option<Box<super::clips::Biped>>,
+    /// A tail (bones `Tail_01` … of a glTF model), see [`super::tail`].
+    pub tail: Option<super::tail::TailRig>,
+    /// Hanging hair (bones `Hair_L_01` …), see [`super::hair`].
+    pub hair: Option<super::hair::HairRig>,
+    /// Fingers that move (bones `Finger_L_11` …), see [`super::hands`].
+    pub hands: Option<super::hands::HandRig>,
+    /// A robot with a screen for a face: its looks are [`super::figure`]'s, and the picture
+    /// draws them on its visor.
+    pub figure: Option<super::figure::FigureRig>,
+    /// A figure with a skeleton of her own (a `character.json` beside the `.hum`): fingers, a
+    /// tail, gestures. Posed and skinned by [`super::character::CharacterState`]; everything
+    /// else here is the ordinary figure the same model makes without it.
+    pub character: Option<std::sync::Arc<super::character::Character>>,
 }
 
 impl HumanType {
@@ -328,11 +377,20 @@ impl HumanType {
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
         let mut meshes = Vec::new();
+        let mut face = None;
+        let mut named_joints: Vec<(String, Vec3)> = Vec::new();
+        let character_file = omsi_cfg::resolve_path(dir, "character.json");
+        let has_character = omsi_cfg::vfs::is_file(&character_file);
+        let mut raws = Vec::new();
         if !model.lods.is_empty() {
             for md in model.lod_meshes(0) {
                 let p = omsi_cfg::resolve_path(&model_dir, &md.file);
-                let m =
+                let mut m =
                     omsi_o3d::load_mesh(&p).with_context(|| format!("loading {}", p.display()))?;
+                if has_character {
+                    super::character::face_forward(&mut m);
+                    raws.push(super::character::Raw::of(&m));
+                }
                 let bones: Vec<(i32, Vec<(u32, f32)>)> = m
                     .bones
                     .iter()
@@ -368,21 +426,66 @@ impl HumanType {
                             .unwrap_or(0)
                     })
                     .collect();
+                // a model of another tool (glTF): its joints by name, and the blend shapes
+                // of its first mesh as a face (the mesh frame's y and z swapped, as
+                // `mesh_from_o3d` does)
+                let swap = |v: Vec3| Vec3::new(v.x, v.z, v.y);
+                named_joints.extend(m.joints.iter().map(|j| (j.name.clone(), swap(j.position))));
+                let mut morphs = Vec::new();
+                if meshes.is_empty() && !m.morphs.is_empty() {
+                    if let Some(rig) = super::face::FaceRig::from_shapes(m.morphs.iter().map(|s| s.name.as_str())) {
+                        let mut remap = rig.clone();
+                        for (slot, s) in rig.shape.iter().enumerate() {
+                            let Some(s) = s else { continue };
+                            let src = &m.morphs[*s as usize];
+                            let k = match morphs.iter().position(|k: &omsi_o3d::Morph| k.name == src.name) {
+                                Some(k) => k,
+                                None => {
+                                    morphs.push(omsi_o3d::Morph {
+                                        name: src.name.clone(),
+                                        offsets: src.offsets.iter().filter(|o| o.1.length_squared() > 1e-12).map(|(v, p, n)| (*v, swap(*p), swap(*n))).collect(),
+                                    });
+                                    morphs.len() - 1
+                                }
+                            };
+                            remap.shape[slot] = Some(k as u16);
+                        }
+                        face = Some(remap);
+                    }
+                }
                 meshes.push(HumanMesh {
                     data,
                     materials: m.materials.clone(),
                     bones,
                     skin,
                     alpha,
-                    morphs: Vec::new(),
+                    morphs,
                 });
             }
         }
         let mut joints = Joints::from_links(&def.links);
         fit_leg_joints(&mut joints, &meshes, path);
-        let rig = Rig::measure(&def, &joints, &meshes);
+        let mut rig = Rig::measure(&def, &joints, &meshes);
+        let character = if has_character { super::character::Character::load(&character_file, &raws, &meshes, &def, &rig) } else { None };
+        if let Some(c) = &character {
+            rig = c.rig().clone();
+        }
         for m in meshes.iter_mut() {
             split_feet(m, &rig);
+        }
+        // (a character moves her tail, hair and fingers herself: none of these for her)
+        if has_character {
+            named_joints.clear();
+        }
+        let tail = super::tail::TailRig::measure(&named_joints, &meshes, &rig);
+        if let Some(t) = &tail {
+            log::info!("{}: a tail of {} bones, {:.2} m and a tip of {:.2} m, radius {:.3}; hips {:.3} wide, {:.3} … {:.3}, thigh {:.3} … {:.3}", path.display(), t.len.len(), t.cable(), t.len[t.len.len() - 1], t.radius, t.half_w, t.back, t.front, t.thigh_r, t.thigh_r1);
+        }
+        let hair = super::hair::HairRig::measure(&named_joints, &meshes, &rig);
+        let hands = super::hands::HandRig::measure(&named_joints, &meshes, &rig);
+        let figure = super::figure::FigureRig::measure(&meshes, tail.as_ref());
+        if let Some(f) = &figure {
+            log::info!("{}: a screen for a face, the eyes at {:.3}, the lamps at {:.3}, the tail's end at {:.3}; {} pigtails", path.display(), f.eyes, f.lamps, f.tip, hair.as_ref().map_or(0, |h| h.chains.len()));
         }
         // The `[CTC]` folder is relative to the .hum file's folder (`Texture\man02` is
         // Humans/Other/texture/man02). An add-on that put that folder straight into its own
@@ -431,8 +534,13 @@ impl HumanType {
             meshes,
             variants,
             extra_dirs,
-            face: None,
+            face,
             biped: None,
+            tail,
+            hair,
+            hands,
+            figure,
+            character: character.map(std::sync::Arc::new),
         })
     }
 

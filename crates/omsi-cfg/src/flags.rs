@@ -189,6 +189,7 @@ flags! {
     OMSI_CAM_SWEEP: Text, Test, Use, "-", "yaw[,jump]: the offscreen warm frames come from a camera turning yaw degrees a frame and ending in the picture's pose; with a jump (m), from a place that far to the side (a cut). For checking what reads the last frame.";
     OMSI_CAM_VEHICLE: Text, Test, Use, "-", "Offscreen: x,y,z,yaw,pitch[,fov] - a camera in the bus's own frame.";
     OMSI_CHARACTER_MODELS: Text, Tuning, Use, "settings", "Override the character models for a game session: original (OMSI's people) or improved (the Microsoft Rocketbox avatars, drawn on this computer only).";
+    OMSI_CHECK_CAB: Text, Test, Use, "-", "Check: a character at the wheel against the triangles of the cab round her - lock to lock and through every gesture of the seat, the deepest place of each part in cm (as thick lines and by her drawn skin), her lean and the hands' distance from the rim. `play=<gesture>@<s>` instead: she is so many seconds into that gesture when first seen (for pictures).";
     OMSI_CHECK_ENTRIES: Bool, Test, Use, "off", "Map check: is there ground to stand on where a player is put down.";
     OMSI_CHECK_GROUND: Bool, Test, Use, "off", "Check: people on foot with a walkable surface above their heads, every two seconds.";
     OMSI_CHECK_OBJECTS: Bool, Test, Use, "off", "Map check: report placed objects that float or are out of place while loading tiles.";
@@ -314,8 +315,9 @@ flags! {
     OMSI_FLEET_AHEAD: Num, Test, Use, "FLEET_AHEAD", "Minutes ahead the timetable fleet is planned (for tests).";
     OMSI_FLEET_IDLE: Num, Test, Use, "FLEET_IDLE", "Seconds a fleet vehicle idles (shortened for tests).";
     OMSI_FOLLOW_CAM: Text, Test, Use, "-", "right,ahead,up,yaw,pitch: a camera in the followed car's frame.";
-    OMSI_FOOT_RUN: Num, Tuning, Use, "3.8", "On foot: the pace of a run (Shift) in m/s.";
-    OMSI_FOOT_WALK: Num, Tuning, Use, "1.4", "On foot: the walking pace in m/s.";
+    OMSI_FOOT_DEMO: Text, Test, Use, "-", "Offscreen: the player's figure on foot beside the bus walks a script, and its movement is logged in numbers. Words with commas: the cameras (several film side by side) `behind`, `front`, `side`, `face`, `cam=<name>:<round>:<pitch>:<far>:<fov>[:<height looked at>]` that goes with her, `tripod=<name>:<ahead>:<aside>:<height>:<fov>[:<height looked at>]` that stands and looks after her, `buscam=<name>:<x>:<y>:<z>:<yaw>:<pitch>[:<fov>]` fixed in the bus; `script=<all|moves|stand|walk|run|gestures|walks|seat|sitting|bus|wheel>` (`wheel`: the driver at the wheel instead), `gesture=<name>`, `only=<a>+<b>` for the reels, `curve=<degrees a second>`, `seat=<n>`. With OMSI_RECORD the acts go into <out>_acts.tsv.";
+    OMSI_FOOT_RUN: Num, Tuning, Use, "4.2 (J), 3.8", "On foot: the pace of a run (Shift) in m/s.";
+    OMSI_FOOT_WALK: Num, Tuning, Use, "1.45 (J), 1.4", "On foot: the walking pace in m/s.";
     OMSI_FORCE_LOD: Bool, Debug, Use, "off", "Draw the lower levels of detail of the AI vehicles at any size (to look at them).";
     OMSI_FORCE_OPAQUE: Bool, Switch, Use, "off", "Draw transmap-masked materials opaque.";
     OMSI_FRAME_ORDER: Bool, Debug, Once, "off", "Log the window's frame and the offscreen run's step as their ordered stages (phase, what each reads and writes, its profile key), once at start.";
@@ -475,6 +477,7 @@ flags! {
     OMSI_PHONE_SHADOWS: Bool, Switch, Once, "off", "The phones' sun shadow filter on a computer: one hardware 2x2 comparison instead of the soft tent (A/B).";
     OMSI_PHOTO: Text, Test, Use, "-", "Photo mode settings for a test, key=value by commas: orbit (dist, around, up), kmh (the bus moving), focal (mm), dof, fstop (f-number), focus (m; none: on the bus), motion, shutter (1/s), filter (0..10), vignette, grain, exposure (EV), aspect (0..7), grid (0..3), quality (0..3).";
     OMSI_PICK_BUSES: Text, Test, Use, "-", "cargo test -p omsi-app installed_switches_stay_reachable_from_inside: more .bus files to check, by commas (under the root, or absolute).";
+    OMSI_PLAYER_FIGURE: Text, Setup, Use, "-", "The player's own figure for this run (a .hum relative to a content folder), at the wheel and on foot, instead of the one Humans/player_driver.txt names; `none` for the map's driver.";
     OMSI_PLUGIN_FULL_ACCESS_DEV: Text, Setup, Use, "none", "Plugin names, comma separated, that get full access without the question (a developer's own plugins while they change; a warning is logged for each).";
     OMSI_PLUGIN_HOST32: Text, Setup, Use, "beside the game", "Path of omsi-plugin-host32.exe.";
     OMSI_PLUGIN_PROCESS_ALLOW: Text, Setup, Use, "none", "Optional native process preapproval: absolute path to a JSON manifest binding plugin content and in-folder helpers to SHA256 hashes. The interactive game otherwise asks the player. Changes revoke consent; packages must declare process. Approved programs run with the game account permissions.";
@@ -536,6 +539,7 @@ flags! {
     OMSI_TEST_AVATAR: Text, Test, Test, "-", "Test only: an avatar FBX for the avatar loading test (`cargo test -p omsi-sim a_rocketbox_avatar_loads -- --ignored`).";
     OMSI_TEST_CLIPS: Text, Test, Test, "-", "Test only: a folder of Rocketbox motion clips (`f_walk_neutral_01.fbx`, ...) for the clip test (`cargo test -p omsi-sim rocketbox_clips -- --ignored`, with OMSI_TEST_AVATAR).";
     OMSI_TEST_CONTENT: Text, Test, Test, "-", "Content root for tests that need real OMSI content.";
+    OMSI_TEST_FIGURE: Text, Test, Test, "-", "Test only: the .hum of a figure with a character, for the tests that seat her in a cab (`cargo test -p omsi-scene driver`); else the one in character/out/content, and without either they pass unrun.";
     OMSI_TEST_LEGACY_TROLLEY_DRIVE: Bool, Test, Test, "off", "Test only: set by the trolley test on the child process it starts to run itself with the realistic physics on.";
     OMSI_TEST_PACKAGE_MAP: Text, Test, Test, "-", "Test only: the global.cfg of a map that carries a package, for the launcher route map test (`cargo test -p omsi-launcher-model the_package_of_a_real_map_is_exported -- --ignored`).";
     OMSI_TEST_REUSE_RICH_SCENE_VARIANTS: Bool, Test, Test, "off", "Test only: share full-feature scene pipelines in the DX12 WARP pixel test; production builds ignore this flag.";

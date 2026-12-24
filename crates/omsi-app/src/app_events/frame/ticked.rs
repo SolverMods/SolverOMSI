@@ -70,6 +70,16 @@ impl App {
         }
         let sim = self.player_to_drawn_pose();
         self.cam.free_ride.drawn = self.player.as_ref().map(|p| super::view_keys::pose_of(p));
+        let now = if self.paused {
+            crate::driver::Moment::Paused
+        } else {
+            crate::driver::Moment::At(
+                self.fixed_tick.sim_time().0 - self.fixed_tick.behind() as f64,
+            )
+        };
+        if let Some(d) = self.player.as_mut().and_then(|p| p.driver.as_mut()) {
+            d.moment = now;
+        }
         super::driving::player_to_scene(super::driving::PlayerToSceneCx::of(&mut self.parts()), dt);
         self.frame_view_camera(dt);
         self.player_back_to_sim_pose(sim);

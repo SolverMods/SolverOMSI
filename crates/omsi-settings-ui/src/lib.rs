@@ -91,6 +91,8 @@ pub fn option_sections(
         "Gameplay" => (
             "Navigation and map",
             &[
+                ("player_figure", "Your character"),
+                ("navigator", "Navigation and map"),
                 ("get_up", "Driving and collisions"),
                 ("timetable_win", "Journey and information"),
                 ("exact_fare", "Passengers and fares"),

@@ -308,10 +308,34 @@ pub(super) fn talking(id: u32) -> Option<f32> {
 static HOUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(12 << 16);
 
 pub(crate) fn set_hour(h: f32) {
+    omsi_sim::human::figure::set_hour(h);
     HOUR.store(
         (h.clamp(0.0, 24.0) * 65536.0) as u32,
         std::sync::atomic::Ordering::Relaxed,
     );
+}
+
+/// To the sun (world), as long as it is strong (0 at night), as the daylight last said: who has it
+/// in the face squints.
+static SUN: [std::sync::atomic::AtomicU32; 3] = [const { std::sync::atomic::AtomicU32::new(0) }; 3];
+
+pub(crate) fn set_sun(day: &omsi_sim::Daylight, clouds: f32) {
+    let to = day.sun_dir * day.brightness.clamp(0.0, 1.0) * (1.0 - clouds.clamp(0.0, 1.0)) * if day.altitude_deg > 1.0 { 1.0 } else { 0.0 };
+    for (s, v) in SUN.iter().zip(to.to_array()) {
+        s.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Rain, snow, fog or a closed cloud cover: nobody has the sun in the face.
+pub(crate) fn no_sun(weather: Option<&omsi_content::weather::Weather>) -> bool {
+    weather.is_some_and(|w| {
+        let (kind, rate) = crate::weather_setup::precip_of(w);
+        w.fog.0 < 600.0 || (kind != 0 && rate > 0.05) || w.clouds.0.trim().as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"overcast"))
+    })
+}
+
+pub(super) fn sun() -> Vec3 {
+    Vec3::from_array(std::array::from_fn(|k| f32::from_bits(SUN[k].load(std::sync::atomic::Ordering::Relaxed))))
 }
 
 pub(super) fn hour() -> f32 {

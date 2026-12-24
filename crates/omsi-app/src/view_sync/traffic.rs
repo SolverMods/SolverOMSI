@@ -53,6 +53,8 @@ pub(crate) struct TrafficView {
     drivers: HashMap<u64, crate::driver::DriverFigure>,
     /// Figures let go by their bus, hidden, for the next one (their GPU meshes stay).
     driver_pool: Vec<crate::driver::DriverFigure>,
+    /// The traffic's steps drawn so far (s).
+    stepped: f64,
 }
 
 impl TrafficView {
@@ -291,6 +293,9 @@ impl Traffic {
             return;
         };
         let dt = snap.drivers_dt().max(1.0 / 120.0);
+        // (the buses are drawn between the last two steps: see `TrafficSim::show_between`)
+        view.stepped += self.sim.lamp_dt as f64;
+        let now = crate::driver::Moment::At(view.stepped + self.sim.sim_accum);
         let mut keep: HashSet<u64> = HashSet::new();
         for bus in snap.driver_buses() {
             let car = crate::driver::SnapshotBus { snap, bus };
@@ -319,6 +324,7 @@ impl Traffic {
                 }
             }
             if let (Some(f), Some(r)) = (view.drivers.get_mut(&bus.id), view.cars.get(&bus.id)) {
+                (f.eye, f.moment) = (Some(eye), now);
                 f.update(renderer, scene, &car, &r.body, dt, true, false);
             }
         }

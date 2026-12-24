@@ -3015,8 +3015,18 @@ _version: 2
   en: "On foot: W A S D walk, Shift runs, C kneels, F4 free camera / F1 back, G sits down (by the driver's place: back at the wheel), {key} steps out of the bus"
 "On foot: W A S D walk, Shift runs, C kneels, F4 free camera / F1 back, G sits down (by the driver's place: back at the wheel)":
   en: "On foot: W A S D walk, Shift runs, C kneels, F4 free camera / F1 back, G sits down (by the driver's place: back at the wheel)"
+"F2 follow camera / F3 from the front, E makes a gesture, Shift+E the peace sign":
+  en: "F2 follow camera / F3 from the front, E makes a gesture, Shift+E the peace sign"
 "On foot: W A S D walk, Shift runs, C kneels, F4 free camera / F1 back, G sits down (by the driver's place: back at the wheel), Ctrl+Shift+G steps out of the bus":
   en: "On foot: W A S D walk, Shift runs, C kneels, F4 free camera / F1 back, G sits down (by the driver's place: back at the wheel), Ctrl+Shift+G steps out of the bus"
+"On foot: W A S D walk, Shift runs, Space jumps, C kneels; the right mouse button turns the camera, the wheel zooms (all the way in: the eyes), F1 eyes / F2 from outside / F4 free camera, left Ctrl locks the mouse; G sits down (by the driver's place: back at the wheel), {key} steps out of the bus":
+  en: "On foot: W A S D walk, Shift runs, Space jumps, C kneels; the right mouse button turns the camera, the wheel zooms (all the way in: the eyes), F1 eyes / F2 from outside / F4 free camera, left Ctrl locks the mouse; G sits down (by the driver's place: back at the wheel), {key} steps out of the bus"
+"On foot: W A S D walk, Shift runs, Space jumps, C kneels; the right mouse button turns the camera, the wheel zooms (all the way in: the eyes), F1 eyes / F2 from outside / F4 free camera, left Ctrl locks the mouse; G sits down (by the driver's place: back at the wheel)":
+  en: "On foot: W A S D walk, Shift runs, Space jumps, C kneels; the right mouse button turns the camera, the wheel zooms (all the way in: the eyes), F1 eyes / F2 from outside / F4 free camera, left Ctrl locks the mouse; G sits down (by the driver's place: back at the wheel)"
+"The mouse turns the camera: left Ctrl lets it go":
+  en: "The mouse turns the camera: left Ctrl lets it go"
+"The mouse is free":
+  en: "The mouse is free"
 "Switching the vehicle off ...":
   en: "Switching the vehicle off ..."
 "No radio stations (see ~/.openomsi/radio.cfg)":
@@ -9794,3 +9804,17 @@ _version: 2
   en: "Calmer screen wheel at speed"
 "The screen wheel and tilt steering turn the bus less the faster it goes":
   en: "The screen wheel and tilt steering turn the bus less the faster it goes"
+"Character":
+  en: "Character"
+"Your character":
+  en: "Your character"
+"J (Murder Drones)":
+  en: "J (Murder Drones)"
+"V (Murder Drones)":
+  en: "V (Murder Drones)"
+"The map's driver":
+  en: "The map's driver"
+"Who drives your bus and walks about for you; changes at once. The other players see the same one if they have its files too":
+  en: "Who drives your bus and walks about for you; changes at once. The other players see the same one if they have its files too"
+"The files of this character are not in the game's Humans folder":
+  en: "The files of this character are not in the game's Humans folder"

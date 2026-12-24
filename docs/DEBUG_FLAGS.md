@@ -62,6 +62,7 @@ The list is kept in `crates/omsi-cfg/src/flags.rs`. A test there fails when the 
 | `OMSI_OPENXR_MIRROR_RATE` | number; default: the setting | VR: how often the mirrors are redrawn. Negative: every mirror every frame. |
 | `OMSI_MIRROR_HUD` | number; default: the setting | Mirror HUD mode. |
 | `OMSI_CHARACTER_MODELS` | `original` or `improved`; default: the setting | Character models for this session: OMSI's people, or the Microsoft Rocketbox avatars (drawn on this computer only). |
+| `OMSI_PLAYER_FIGURE` | path or `none`; default: `Humans/player_driver.txt` | The player's own figure for this run (a .hum relative to a content folder), at the wheel and on foot, instead of the one Humans/player_driver.txt names; `none` for the map's driver. |
 | `OMSI_PAX_ANIMATION` | `original` or `enhanced`; default: the setting | Passenger animation for this session: OMSI's, or procedural IK. |
 | `OMSI_HTML_ENGINE` | `modern`; default `classic` | Run every `[htmltexture]` page on the modern engine (flexbox, modern JavaScript), not only pages that ask for it with `<meta name="omsi-engine" content="modern">`. For comparing the two. |
 | `OMSI_HTML_FALLBACK_FONT` | font file | Font for HTML page characters that Inter lacks (Hangul, CJK). Without it: Malgun Gothic (Windows) or AppleGothic (macOS). |
@@ -357,6 +358,7 @@ Hooks for automated tests, map checks and offscreen pictures. Most act only in a
 | `OMSI_CAM_VEHICLE` | text | Offscreen: x,y,z,yaw,pitch[,fov] - a camera in the bus's own frame. |
 | `OMSI_CAM_SWEEP` | text | yaw[,jump]: the offscreen warm frames come from a camera turning yaw degrees a frame and ending in the picture's pose; with a jump (m), from a place that far to the side (a cut). For checking what reads the last frame. |
 | `OMSI_FOLLOW_CAM` | text | right,ahead,up,yaw,pitch: a camera in the followed car's frame. |
+| `OMSI_FOOT_DEMO` | text | Offscreen: the player's figure on foot beside the bus walks a script, and its movement is logged in numbers. Words with commas: the cameras (several film side by side) `behind`, `front`, `side`, `face`, `cam=<name>:<round>:<pitch>:<far>:<fov>[:<height looked at>]` that goes with her, `tripod=<name>:<ahead>:<aside>:<height>:<fov>[:<height looked at>]` that stands and looks after her, `buscam=<name>:<x>:<y>:<z>:<yaw>:<pitch>[:<fov>]` fixed in the bus; `script=<all\|moves\|stand\|walk\|run\|gestures\|walks\|seat\|sitting\|bus\|wheel>` (`wheel`: the driver at the wheel instead), `gesture=<name>`, `only=<a>+<b>` for the reels, `curve=<degrees a second>`, `seat=<n>`. With OMSI_RECORD the acts go into <out>_acts.tsv. |
 | `OMSI_ORBIT_DIST` | number; default `18` | Offscreen: the outside camera's distance from the vehicle in metres. |
 | `OMSI_PAX_CAM` | number | Offscreen `--view` pax: the n-th passenger camera. |
 | `OMSI_PHOTO` | text | Photo mode settings for a test, key=value by commas: orbit (dist, around, up), kmh (the bus moving), focal (mm), dof, fstop (f-number), focus (m; none: on the bus), motion, shutter (1/s), filter (0..10), vignette, grain, exposure (EV), aspect (0..7), grid (0..3), quality (0..3). |
@@ -421,6 +423,7 @@ Each check logs what it finds while the map loads or the bus drives.
 | Variable | Values / default | What it does |
 | --- | --- | --- |
 | `OMSI_CHECK_ENTRIES` | flag | Map check: is there ground to stand on where a player is put down. |
+| `OMSI_CHECK_CAB` | text | Check: a character at the wheel against the triangles of the cab round her - lock to lock and through every gesture of the seat, the deepest place of each part in cm (as thick lines and by her drawn skin), her lean and the hands' distance from the rim. `play=<gesture>@<s>` instead: she is so many seconds into that gesture when first seen (for pictures). |
 | `OMSI_CHECK_GROUND` | flag | Check: people on foot with a walkable surface above their heads, every two seconds. |
 | `OMSI_CHECK_OBJECTS` | flag | Map check: report placed objects that float or are out of place while loading tiles. |
 | `OMSI_CHECK_OBSTACLES` | flag | Map check: sweep a bus-sized box along every lane and list the obstacle boxes it hits. |
@@ -498,6 +501,7 @@ Read only by `cargo test` and the examples, never by the game.
 | Variable | Values / default | What it does |
 | --- | --- | --- |
 | `OMSI_TEST_CONTENT` | text | Content root for tests that need real OMSI content. |
+| `OMSI_TEST_FIGURE` | text | Test only: the .hum of a figure with a character, for the tests that seat her in a cab (`cargo test -p omsi-scene driver`); else the one in character/out/content, and without either they pass unrun. |
 | `OMSI_ORIGINAL` | text | vehicle_vars example: the original OMSI folder. |
 | `OMSI_AUDIT_LINE` | number | bus_audit example: the line (number and letter code) the IBIS typist enters instead of the bus's own. |
 | `OMSI_PICK_BUSES` | text | cargo test -p omsi-app installed_switches_stay_reachable_from_inside: more .bus files to check, by commas (under the root, or absolute). |

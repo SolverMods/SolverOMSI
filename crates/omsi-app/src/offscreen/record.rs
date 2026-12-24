@@ -100,7 +100,10 @@ impl Offscreen<'_> {
                 cam = c;
             }
         }
-        cam
+        self.foot
+            .as_ref()
+            .and_then(|d| d.camera(&cam))
+            .unwrap_or(cam)
     }
 
     /// The lighting of this moment seen from `cam`.
@@ -160,6 +163,29 @@ impl Offscreen<'_> {
                 &self.renderer,
                 &mut self.scene,
             );
+            // (who is drawn between the ticks: `foot_demo` does that itself)
+            if self.foot.is_none() {
+                use omsi_sim::people::{BusId, remote_bus_player};
+                let (player, traffic) = (self.player.as_ref(), self.traffic.as_ref());
+                let remotes = &self.remotes_off.remotes;
+                let vehicle_of = |b: BusId| match b {
+                    BusId::Player => player.map(|p| &p.vehicle),
+                    BusId::Ai(id) => match remote_bus_player(id) {
+                        Some(who) => remotes.get(&who).map(|r| r.vehicle()),
+                        None => traffic
+                            .and_then(|t| t.cars.iter().find(|c| c.id == id))
+                            .map(|c| &c.vehicle),
+                    },
+                };
+                let shown = view_sync::people::Shown {
+                    world: &self.world,
+                    renderer: &self.renderer,
+                    camera: cam.position,
+                    behind: 0.0,
+                    vehicle_of: &vehicle_of,
+                };
+                self.sim_view.people.draw(&shown, &mut self.scene);
+            }
         }
         // the time of day of this moment, and its lights: street lamps by night and the
         // vehicles' own (indicators, brake and tail lights) as they are now - without them
@@ -225,6 +251,11 @@ impl Offscreen<'_> {
 
     fn record_with(&mut self, rec: &mut Recorder, i: usize, t_s: f32) -> Result<()> {
         let dt = self.dt;
+        // (the driver lives as long as the film does, however often he is posed for it: at every
+        // step and for each camera's picture)
+        if let Some(d) = self.player.as_mut().and_then(|p| p.driver.as_mut()) {
+            d.moment = crate::driver::Moment::At(t_s as f64);
+        }
         let cam = self.camera_now();
         let inside = matches!(self.args.view.as_str(), "driver" | "pax");
         let a = &rec.audio;
@@ -326,18 +357,24 @@ impl Offscreen<'_> {
             0
         };
         while filming && rec.pictures < want {
-            let (pixels, _) = self.picture_now()?;
-            let path = rec.dir.join(format!("f{:05}.jpg", rec.pictures));
-            let rgb: Vec<u8> = pixels
-                .chunks_exact(4)
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
-            let file = std::fs::File::create(&path)?;
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
-                std::io::BufWriter::new(file),
-                92,
-            );
-            enc.encode(&rgb, self.w, self.h, image::ExtendedColorType::Rgb8)?;
+            // (each camera of `OMSI_FOOT_DEMO` its own pictures)
+            for name in self.foot_demo_cameras() {
+                let dir = name.map_or(rec.dir.clone(), |n| rec.dir.join(n));
+                std::fs::create_dir_all(&dir)?;
+                let (pixels, _) = self.picture_now()?;
+                let path = dir.join(format!("f{:05}.jpg", rec.pictures));
+                let rgb: Vec<u8> = pixels
+                    .chunks_exact(4)
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+                let file = std::fs::File::create(&path)?;
+                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                    std::io::BufWriter::new(file),
+                    92,
+                );
+                enc.encode(&rgb, self.w, self.h, image::ExtendedColorType::Rgb8)?;
+                self.foot_demo_next_camera();
+            }
             rec.pictures += 1;
         }
         Ok(())
@@ -349,6 +386,15 @@ impl Offscreen<'_> {
             return Ok(());
         };
         write_wav(&rec.wav, RATE, 2, &rec.samples)?;
+        // (the first picture is of the last step of its 1/fps second)
+        if let Some(acts) = self.foot_demo_acts(rec.from + 1.0 / rec.fps - self.dt) {
+            let stem = rec
+                .wav
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("film");
+            std::fs::write(rec.wav.with_file_name(format!("{stem}_acts.tsv")), acts)?;
+        }
         log::info!(
             "record: {} pictures in {}, {:.1} s of sound in {} (peak {:.1} dBFS)",
             rec.pictures,

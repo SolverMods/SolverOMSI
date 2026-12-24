@@ -121,6 +121,9 @@ mod seat_clearance_tests {
     }
 }
 
+/// The key of the player's own avatar; the others are the players' on the network.
+pub const LOCAL_AVATAR: u32 = 0;
+
 impl PeopleSim {
     /// Put avatar `key` where `cmd` says (made on its first call, of figure `kind`).
     pub fn avatar(&mut self, key: u32, world: &dyn World, cmd: AvatarCmd, kind: u64) {
@@ -131,6 +134,9 @@ impl PeopleSim {
             let Some(i) = self.spawn_as(world, cmd.pos, cmd.heading, state, Some((kind % n) as usize)) else { return };
             self.people[i].puppet = Some(Puppet { mode: PuppetMode::Avatar });
             self.avatars.insert(key, self.people[i].id);
+            if key == LOCAL_AVATAR {
+                crate::human::drone::set_player_person(self.people[i].id);
+            }
         }
         // a seat taken is kept from the passengers; one left is theirs again
         let before = self.avatar_cmds.get(&key).and_then(|c| c.seat);

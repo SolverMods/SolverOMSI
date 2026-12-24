@@ -342,7 +342,7 @@ impl frame_stages::Host<WindowStage> for WindowFrame<'_> {
                 super::view_keys::ViewKeysCx::of(&mut app.parts()),
                 dt(),
             ),
-            Drawn => app.frame_drawn(),
+            Drawn => app.frame_drawn(dt()),
             Weather => {
                 if once_a_frame {
                     self.daylight = Some(app.frame_weather(frame_step()));

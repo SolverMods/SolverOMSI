@@ -80,13 +80,13 @@ impl App {
             walker,
             inside_of: self.net.inside_remote,
             radio_keyed,
-            figure: self
-                .player
-                .as_ref()
-                .and_then(|p| p.driver.as_ref())
-                .map(|d| d.human_type().def.path.clone()),
+            figure: crate::driver::own::told(
+                self.player.as_ref().and_then(|p| p.driver.as_ref()),
+                &self.args.root,
+            ),
             drawn: self.world.is_some() && self.renderer.is_some() && self.scene.is_some(),
         };
+        crate::driver::own::read_ahead(&self.args.root);
         let config = self.args.lan_config();
         let host = AppLanHost {
             args: &self.args,

@@ -31,6 +31,7 @@ impl App {
         );
         // (the avatars' faces yawn late in the evening)
         crate::view_sync::people::set_hour((self.clock.time / 3600.0).rem_euclid(24.0) as f32);
+        crate::view_sync::people::set_sun(&daylight, crate::view_sync::people::no_sun(self.session.weather.as_ref()) as u8 as f32);
         let lamps = self.session.lamps_on != Some(daylight.lamps_on);
         self.session.lamps_on = Some(daylight.lamps_on);
         // the lit windows of the houses by their [NightMapMode] timetable (once a

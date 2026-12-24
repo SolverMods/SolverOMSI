@@ -201,8 +201,8 @@ impl App {
                 if let Some(h) = self.session.humans.as_mut() {
                     h.evict(crate::humans::BusId::Ai(crate::humans::placed_bus_id(q.uid)), &w);
                 }
-                if let Some(mut d) = q.driver.take() {
-                    d.hide(r, scene);
+                if let Some(d) = q.driver.take() {
+                    d.release(&w, r, scene);
                 }
                 if let Some(mut tv) = q.trolley_view.take() {
                     tv.release(r, scene);
@@ -225,8 +225,8 @@ impl App {
             ss.stop_all(a);
         }
         if let (Some(w), Some(r), Some(scene)) = (self.world.clone(), self.renderer.as_ref(), self.scene.as_mut()) {
-            if let Some(mut d) = q.driver.take() {
-                d.hide(r, scene);
+            if let Some(d) = q.driver.take() {
+                d.release(&w, r, scene);
             }
             if let Some(mut tv) = q.trolley_view.take() {
                 tv.release(r, scene);

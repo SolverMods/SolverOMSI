@@ -32,7 +32,9 @@ pub(crate) struct MaterialUniform {
     pub(crate) wipe_bounds: [f32; 4],
     /// x: `[matl_glow]` strength (`MaterialExtra::glow`); 0 = the keyword is not there.
     /// y: an LED panel's share of its glow; z: `[matl_emissive]`'s scale
-    /// (`EmissionLight::scale`); w free.
+    /// (`EmissionLight::scale`) or the brightness of a figure's own lamps; w: a player figure's
+    /// kind of surface (`FigureKind`, above 0), or below 0 for such lamps: -1 less their halo
+    /// (`MaterialExtra::shine`).
     pub(crate) glow: [f32; 4],
     /// The PBR factors (`PbrFactors`): x metalness, y roughness, z the normal map's
     /// strength, w the occlusion map's; each counts only where `base_color.w` says so.
@@ -45,7 +47,47 @@ pub(crate) struct MaterialUniform {
     /// 2 its texture is bound in the light map's slot, 4 physical units, 8 the instance's
     /// slot value scales it, 16 that value carries its temperature (0: not emissive).
     pub(crate) emission: [f32; 4],
+    /// A player figure's state (`FigureLook`), written anew each frame; zero for all else.
+    pub(crate) figure: [[f32; 4]; FIGURE_VECS],
 }
+
+/// How many vectors a figure's state takes in the material's uniform.
+pub const FIGURE_VECS: usize = 16;
+
+/// What a surface of a player figure is, for the shader (`enhanced/08_figure.wgsl`):
+/// `MaterialUniform::glow`'s w.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FigureKind {
+    /// The visor: glossy black glass over a screen the eyes are drawn on.
+    Visor = 1,
+    /// Silver hair, its highlight stretched along the strands.
+    Hair = 2,
+    /// Cloth: a soft sheen at the rim.
+    Cloth = 3,
+    /// Lamps of its own: the headband's, the syringe's.
+    Lamp = 4,
+    /// The white shell: smooth plastic under a clear coat.
+    Shell = 5,
+    /// Black rubber and metal parts.
+    Dark = 6,
+    /// The inside of the mouth.
+    Mouth = 7,
+    /// The teeth: white where the mouth is open, in the dark behind shut lips.
+    Teeth = 8,
+}
+
+impl FigureKind {
+    /// The kind of this number (`omsi_sim::human::figure::surface_kind`); None: 0 or unknown.
+    pub fn from_number(n: u8) -> Option<FigureKind> {
+        use FigureKind::*;
+        [Visor, Hair, Cloth, Lamp, Shell, Dark, Mouth, Teeth].into_iter().find(|k| *k as u8 == n)
+    }
+}
+
+/// The state of a player figure as its shader takes it (`struct` comments in
+/// `enhanced/08_figure.wgsl` say which vector holds what).
+pub type FigureLook = [[f32; 4]; FIGURE_VECS];
 
 /// A material's own light (openOMSI `[matl_emissive]`, see `omsi_model::Emission`), as the
 /// enhanced picture draws it: in HDR, so that it blooms by its brightness and keeps its
@@ -170,9 +212,9 @@ pub enum TexAddressing {
 pub(crate) struct BindKey {
     pub(crate) textures: [(usize, u64); 7],
     pub(crate) address: TexAddressing,
-    // 16 vec4: the MaterialUniform's own fields (see the count in
+    // 32 vec4: the MaterialUniform's own fields (see the count in
     // `shaders_validate_and_match_the_uniforms`)
-    pub(crate) uniform: [u32; 64],
+    pub(crate) uniform: [u32; 128],
 }
 
 pub struct Material {
@@ -372,6 +414,16 @@ pub struct MaterialExtra {
     /// `[matl_nodirt]` (openOMSI): the slot takes none of the road dirt (`params2.w` bit 32,
     /// see enhanced/04_shade.wgsl).
     pub no_dirt: bool,
+    /// A player figure's surface: what kind it is, and the figure it belongs to. The number
+    /// keeps two figures' uniforms apart, which would otherwise share one buffer
+    /// (`Renderer::set_figure_look` writes it each frame).
+    pub figure: Option<(FigureKind, u32)>,
+    /// A figure's own lamps and lit visor (openOMSI's characters): the texture is their light.
+    /// How bright it is on the screen, whatever the metering does (1 the picture's white; the
+    /// tone curve bleaches what is far over it), and how strong its halo is (0..1, at
+    /// night; next to nothing by day). `[0, 0]`: an ordinary material. The classic
+    /// picture draws it by its `emissive` colour alone.
+    pub shine: [f32; 2],
 }
 
 /// The textures a material's bind group samples.
@@ -388,6 +440,27 @@ pub(crate) struct MaterialMaps {
 }
 
 impl Renderer {
+    /// A player figure's state for this frame (`FigureLook`), for a material made with
+    /// `MaterialExtra::figure`; any other is left alone.
+    pub fn set_figure_look(&self, scene: &mut Scene, id: MaterialId, look: &FigureLook) {
+        let Some(m) = scene.materials.get_mut(id) else {
+            return;
+        };
+        if m.uniform.glow[3] < 0.5 {
+            return;
+        }
+        let mut look = *look;
+        // (the figure's number stays: see `MaterialExtra::figure`)
+        look[FIGURE_VECS - 1][3] = m.uniform.figure[FIGURE_VECS - 1][3];
+        if look.iter().flatten().any(|v| !v.is_finite()) || m.uniform.figure == look {
+            return;
+        }
+        m.uniform.figure = look;
+        let at = std::mem::offset_of!(MaterialUniform, figure) as u64;
+        self.queue
+            .write_buffer(&m.buf, at, bytemuck::cast_slice(&look));
+    }
+
     /// `[matl_noZwrite]` for a material that is already in the scene.
     pub fn set_no_z_write(&self, scene: &mut Scene, id: MaterialId, on: bool) {
         if let Some(m) = scene.materials.get_mut(id) {
@@ -1079,14 +1152,30 @@ impl Renderer {
                     0.0
                 },
                 extra.led_glow.map_or(1.0, |g| g.clamp(0.0, 1.0)),
-                extra.emission.map_or(0.0, |e| e.scale.max(0.0)),
-                0.0,
+                if extra.shine[0] > 0.0 {
+                    extra.shine[0]
+                } else {
+                    extra.emission.map_or(0.0, |e| e.scale.max(0.0))
+                },
+                // (the two player figures' looks share this place: above and below nothing)
+                match extra.figure {
+                    Some(f) => f.0 as u8 as f32,
+                    None if extra.shine[0] > 0.0 => -1.0 - extra.shine[1].clamp(0.0, 1.0),
+                    None => 0.0,
+                },
             ],
             pbr_factor: extra.pbr.uniform().0,
             base_color: extra.pbr.uniform().1,
             emission: extra
                 .emission
                 .map_or([0.0; 4], |e| e.uniform(lightmap.is_some())),
+            figure: {
+                let mut look = [[0.0; 4]; FIGURE_VECS];
+                if let Some((_, id)) = extra.figure {
+                    look[FIGURE_VECS - 1][3] = 1.0 + id as f32;
+                }
+                look
+            },
         };
         let slot = |t: Option<TextureId>| {
             t.and_then(|t| scene.textures.get(t).map(|g| (t, g.generation)))

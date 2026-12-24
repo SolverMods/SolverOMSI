@@ -9,6 +9,93 @@
 
 use super::*;
 
+/// What holding the cursor for looking round asks of the window (a test has one of its own,
+/// which writes down what it was told: no window opens there).
+pub(crate) trait CursorWindow {
+    fn grab(&self, mode: winit::window::CursorGrabMode) -> bool;
+    fn show(&self, visible: bool);
+    /// The cursor to (x, y) in the window's pixels.
+    fn put(&self, at: (f32, f32)) -> bool;
+}
+
+impl CursorWindow for winit::window::Window {
+    fn grab(&self, mode: winit::window::CursorGrabMode) -> bool {
+        self.set_cursor_grab(mode).is_ok()
+    }
+
+    fn show(&self, visible: bool) {
+        self.set_cursor_visible(visible);
+    }
+
+    fn put(&self, (x, y): (f32, f32)) -> bool {
+        self.set_cursor_position(winit::dpi::PhysicalPosition::new(x as f64, y as f64)).is_ok()
+    }
+}
+
+/// A window for a test: it keeps what the cursor was told.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestWindow {
+    pub(crate) size: (f32, f32),
+    /// Whether the system can lock the cursor, keep it in the window, move it.
+    pub(crate) can: (bool, bool, bool),
+    pub(crate) cursor: std::sync::Mutex<TestCursor>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TestCursor {
+    pub(crate) grab: winit::window::CursorGrabMode,
+    pub(crate) shown: bool,
+    pub(crate) at: (f32, f32),
+}
+
+#[cfg(test)]
+impl TestWindow {
+    pub(crate) fn new(can: (bool, bool, bool)) -> Arc<TestWindow> {
+        Arc::new(TestWindow {
+            size: (1600.0, 900.0),
+            can,
+            cursor: std::sync::Mutex::new(TestCursor {
+                grab: winit::window::CursorGrabMode::None,
+                shown: true,
+                at: (200.0, 100.0),
+            }),
+        })
+    }
+
+    pub(crate) fn now(&self) -> TestCursor {
+        *self.cursor.lock().unwrap()
+    }
+}
+
+#[cfg(test)]
+impl CursorWindow for TestWindow {
+    fn grab(&self, mode: winit::window::CursorGrabMode) -> bool {
+        use winit::window::CursorGrabMode as Mode;
+        let can = match mode {
+            Mode::None => true,
+            Mode::Locked => self.can.0,
+            Mode::Confined => self.can.1,
+        };
+        if can {
+            self.cursor.lock().unwrap().grab = mode;
+        }
+        can
+    }
+
+    fn show(&self, visible: bool) {
+        self.cursor.lock().unwrap().shown = visible;
+    }
+
+    fn put(&self, at: (f32, f32)) -> bool {
+        if self.can.2 {
+            self.cursor.lock().unwrap().at = at;
+        }
+        self.can.2
+    }
+}
+
 /// How the window holds the cursor while the mouse steers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrabMode {
@@ -50,6 +137,13 @@ pub(crate) struct MouseGrab {
     pub(crate) blank: Option<winit::window::CustomCursor>,
     /// The kept cursor shows `blank` now (the cursor's kind waits until it is let go).
     pub(crate) blanked: bool,
+    /// The cursor is hidden while the mouse is locked to the walker's camera.
+    foot_hidden: bool,
+    /// The system cannot lock the cursor: for the walker's camera it is kept in the window and
+    /// put back in its middle every frame instead.
+    foot_centred: bool,
+    #[cfg(test)]
+    pub(crate) test_window: Option<Arc<TestWindow>>,
 }
 
 /// A clear cursor of one pixel. Windows clips a hidden cursor held in the window to the one
@@ -266,47 +360,101 @@ impl App {
     /// neither stops at the screen's edge nor jumps anywhere when the button comes up, and
     /// the steering's locked cursor simply stays locked and hidden. Where the system
     /// cannot lock it (Windows, X11) the cursor's way turns the view as before.
+    ///
+    /// The mouse locked to the walker's camera (left Ctrl on foot, `foot_mouse_locked`) is held
+    /// the same way with no button, in the middle of the window and hidden.
     pub(crate) fn sync_look_hold(&mut self) {
+        // (shown again before the steering may take the cursor and hide it itself)
+        self.sync_foot_cursor();
+        self.sync_look_lock();
+        self.sync_foot_cursor();
+    }
+
+    /// The window as the cursor's hold for looking round knows it.
+    fn cursor_window(&self) -> Option<Arc<dyn CursorWindow>> {
+        #[cfg(test)]
+        if let Some(win) = self.input.mouse_grab.test_window.clone() {
+            return Some(win);
+        }
+        self.window.clone().map(|win| win as Arc<dyn CursorWindow>)
+    }
+
+    /// Hide the cursor while it is locked to the walker's camera, and show it after.
+    fn sync_foot_cursor(&mut self) {
+        let hide = self.input.look_lock == Some(true) && self.foot_mouse_locked();
+        if hide == self.input.mouse_grab.foot_hidden {
+            return;
+        }
+        self.input.mouse_grab.foot_hidden = hide;
+        self.input.cursor_hidden = None;
+        if let Some(win) = self.cursor_window() {
+            win.show(!hide);
+        }
+    }
+
+    fn sync_look_lock(&mut self) {
         let photo_look = self.photo.as_ref().is_some_and(|p| p.looking);
-        let want = (photo_look || (self.input.mouse_look && self.input.both_drag.is_none()))
+        let foot_lock = self.foot_mouse_locked();
+        let want = (photo_look
+            || foot_lock
+            || (self.input.mouse_look && self.input.both_drag.is_none()))
             && self.input.window_focused
             && !self.input.input_away
             && !self.input.touch.enabled
             && self.xr.vr_nav_edit.is_none()
             && !omsi_cfg::flags::OMSI_BACKGROUND.is_set()
             && !omsi_cfg::flags::OMSI_HIDDEN_WINDOW.is_set();
+        let centre = self.window_size().map(|(w, h)| (w * 0.5, h * 0.5));
         if want == self.input.look_lock.is_some() {
+            if self.input.mouse_grab.foot_centred {
+                if let (Some(win), Some(at)) = (self.cursor_window(), centre) {
+                    win.put(at);
+                }
+            }
             return;
         }
         if want {
-            let Some(win) = self.window.as_ref() else {
+            let Some(win) = self.cursor_window() else {
                 return;
             };
+            // (into the middle, where a click then goes, before it is locked there)
+            let mut centred = false;
+            if let (true, false, Some(at)) = (foot_lock, self.input.mouse_look, centre) {
+                centred = win.put(at);
+                if centred {
+                    self.input.cursor = at;
+                }
+            }
             if self.input.mouse_grab.mode == Some(GrabMode::Locked) {
                 self.input.look_lock = Some(false);
-            } else if win
-                .set_cursor_grab(winit::window::CursorGrabMode::Locked)
-                .is_ok()
-            {
+            } else if win.grab(winit::window::CursorGrabMode::Locked) {
                 self.input.look_lock = Some(true);
+            } else if foot_lock && (win.grab(winit::window::CursorGrabMode::Confined) || centred) {
+                // (the walker's view goes by the mouse's own movement, so the cursor may be put
+                // back all the while)
+                self.input.look_lock = Some(true);
+                self.input.mouse_grab.foot_centred = true;
             } else {
                 return;
             }
             // (the cursor shows the four arrows where it stands; the steering's held cursor
             // stays hidden - it stands near the middle of the window, and the steering cross
-            // is the mouse's place meanwhile)
+            // is the mouse's place meanwhile - and so does the walker's, hidden right after)
             if self.input.look_lock == Some(true)
                 && self.input.mouse_grab.mode != Some(GrabMode::Warp)
             {
-                win.set_cursor_visible(true);
+                if !foot_lock {
+                    win.show(true);
+                }
                 self.set_cursor_kind(3);
             }
             return;
         }
+        self.input.mouse_grab.foot_centred = false;
         match self.input.look_lock.take() {
             Some(true) => {
-                if let Some(win) = self.window.as_ref() {
-                    let _ = win.set_cursor_grab(winit::window::CursorGrabMode::None);
+                if let Some(win) = self.cursor_window() {
+                    win.grab(winit::window::CursorGrabMode::None);
                 }
                 if self.input.mouse_grab.mode == Some(GrabMode::Plain) && !self.settings.mouse_hold
                 {
@@ -351,6 +499,10 @@ impl App {
     }
 
     fn window_size(&self) -> Option<(f32, f32)> {
+        #[cfg(test)]
+        if let Some(win) = self.input.mouse_grab.test_window.as_ref() {
+            return Some(win.size);
+        }
         self.gfx
             .surface
             .as_ref()

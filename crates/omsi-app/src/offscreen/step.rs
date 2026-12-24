@@ -956,8 +956,15 @@ impl Offscreen<'_> {
 
     /// The people: their step, and what it means for the buses and the personnel file.
     pub(super) fn humans_step(&mut self, i: usize) {
+        self.foot_demo_walk(i as f32 * self.dt);
+        self.people_step(i);
+        self.foot_demo_draw();
+    }
+
+    fn people_step(&mut self, i: usize) {
         let (args, w, h, dt, view_aspect) = (self.args, self.w, self.h, self.dt, self.view_aspect);
         let Self {
+            ref mut walker_off,
             ref mut humans_off,
             ref world,
             ref settings,
@@ -1020,6 +1027,142 @@ impl Offscreen<'_> {
                     d.next_stop,
                 ))
             }));
+            // `J_WALK_TEST=stand|walk|run|along|alongrun|circle|turn|jump|kneel|sit[,seat]`: the player's figure beside the bus, for
+            // pictures of it on foot (no window is needed for them); with `J_PLACE` anywhere
+            // on the map or in the bus, from there the way it faces (`walk,3`: 3 m each way)
+            let mut placed = super::placed().lock().unwrap();
+            let mut figure = None;
+            let mode = std::env::var("J_WALK_TEST").ok().or(placed.as_ref().map(|_| "stand".into()));
+            if let (Some(mode), Some(p)) = (mode, player.as_ref()) {
+                if let Some(ty) = crate::driver::player_type(world) {
+                    use omsi_sim::people::AvatarCmd;
+                    h.use_map_humans(&*world.data());
+                    let kind = h.type_index(ty) as u64;
+                    let t = i as f64 * dt as f64;
+                    super::WALK_TEST_MS.store((t * 1000.0) as u64, std::sync::atomic::Ordering::Relaxed);
+                    let stop = placed.as_mut().map(|p| p.stop(t));
+                    let mode = stop.as_ref().and_then(|s| s.1.map(str::to_string)).unwrap_or(mode);
+                    let (spot, t) = stop.map_or((None, t), |s| (Some(s.0), s.2));
+                    let v = &p.vehicle;
+                    let hd = v.heading.to_radians();
+                    let (fwd, right) = (glam::DVec2::new(hd.sin(), hd.cos()), glam::DVec2::new(hd.cos(), -hd.sin()));
+                    let mut parts = mode.split(',');
+                    let what = parts.next().unwrap_or("stand");
+                    let seat_k: usize = parts.next().and_then(|k| k.trim().parse().ok()).unwrap_or(0);
+                    // (x right of the bus, y along it, the facing relative to the bus, m/s)
+                    let way = if spot.is_some() && seat_k > 0 { seat_k as f64 } else { 8.0 };
+                    let to_and_fro = |speed: f64| {
+                        // two seconds standing, then to and fro along the bus, 8 m each way, a
+                        // second's stand and a turn of 0.35 s at either end
+                        let leg = way / speed + 1.0;
+                        let s = (t - 2.0).max(0.0);
+                        let (n, r) = ((s / leg).floor(), s % leg);
+                        let gone = (r * speed).min(way);
+                        let there = n as i64 % 2 == 0;
+                        let turn = (((r - way / speed - 0.45) / 0.35).clamp(0.0, 1.0)) * 180.0;
+                        let base = if there { 0.0 } else { 180.0 };
+                        let y = if there { -way * 0.5 + gone } else { way * 0.5 - gone };
+                        let v = if t < 2.0 || r * speed >= way { 0.0 } else { speed.min(speed * r / 0.35 + 0.3) };
+                        (5.0, y, base + turn, v)
+                    };
+                    let (mut lift, mut rise, mut kneel) = (0.0, 0.0, 0.0f32);
+                    let (x, y, face, speed): (f64, f64, f64, f64) = match what {
+                        "walk" => to_and_fro(1.45),
+                        "run" => to_and_fro(4.2),
+                        // along, seen from the front all the way (the camera goes with it)
+                        "along" | "alongrun" => {
+                            let sp = if what == "along" { 1.45 } else { 4.2 };
+                            (5.0, -12.0 + sp * (t - 1.0).max(0.0), 0.0, if t < 1.0 { 0.0 } else { sp })
+                        }
+                        "circle" => {
+                            let a = (t - 1.0).max(0.0) * 1.3 / 2.2;
+                            (7.0 - 2.2 * a.cos(), 2.2 * a.sin(), a.to_degrees(), if t < 1.0 { 0.0 } else { 1.3 })
+                        }
+                        // a quarter turn on the spot every second and a half
+                        "turn" => {
+                            let (n, r) = ((t / 1.5).floor(), t % 1.5);
+                            (5.0, 0.0, 90.0 + 90.0 * (n + (r / 0.3).min(1.0)), 0.0)
+                        }
+                        "jump" => {
+                            let r = t % 2.4 - 0.8;
+                            if (0.0..0.8155).contains(&r) {
+                                lift = 4.0 * r - 4.905 * r * r;
+                                rise = 4.0 - 9.81 * r;
+                            }
+                            (5.0, 0.0, 90.0, 0.0)
+                        }
+                        "kneel" => {
+                            let r = t % 5.0;
+                            kneel = (((r - 1.0) / 0.35).clamp(0.0, 1.0) - ((r - 4.0) / 0.35).clamp(0.0, 1.0)) as f32;
+                            (5.0, 0.0, 90.0, 0.0)
+                        }
+                        _ => (5.0, 0.0, 90.0, 0.0),
+                    };
+                    // (the first point of each of them, which `J_PLACE` puts where it says)
+                    let (x0, y0, face0) = match what {
+                        "walk" | "run" => (5.0, -way * 0.5, 0.0),
+                        "along" | "alongrun" => (5.0, -12.0, 0.0),
+                        "circle" => (4.8, 0.0, 0.0),
+                        _ => (5.0, 0.0, 90.0),
+                    };
+                    let bus = omsi_sim::people::BusId::Player;
+                    let seat = (what == "sit").then_some((bus, seat_k));
+                    let mut aboard = None;
+                    let (feet, heading, base) = match spot {
+                        Some(crate::on_foot::Spot::Bus(at, h0)) => {
+                            let (s, c) = h0.to_radians().sin_cos();
+                            let (dx, dy) = (x - x0, y - y0);
+                            let at = at + glam::DVec3::new(dx * c + dy * s, dy * c - dx * s, 0.0).as_vec3();
+                            aboard = Some((bus, at));
+                            let feet = h.cabin_world(bus, at).map_or(v.position, |w| w.0);
+                            (feet, v.heading + h0 + face - face0, v.heading + h0)
+                        }
+                        Some(crate::on_foot::Spot::Map(at, h0, z)) => {
+                            let (s, c) = h0.to_radians().sin_cos();
+                            let (dx, dy) = (x - x0, y - y0);
+                            let xy = at + glam::DVec2::new(dx * c + dy * s, dy * c - dx * s);
+                            let near = z.or_else(|| world.walk_height(xy.x, xy.y)).unwrap_or(v.position.z);
+                            let z = world.walk_height_near(xy.x, xy.y, near).unwrap_or(near);
+                            (xy.extend(z), h0 + face - face0, h0)
+                        }
+                        None => {
+                            let xy = v.position.truncate() + right * x + fwd * y;
+                            let z = world.walk_height_near(xy.x, xy.y, v.position.z).unwrap_or(v.position.z);
+                            (xy.extend(z), v.heading + face, v.heading)
+                        }
+                    };
+                    let hr = heading.to_radians();
+                    let vel = glam::DVec2::new(hr.sin(), hr.cos()) * speed;
+                    figure = Some((feet, lift, rise, base, t, seat.is_some(), aboard));
+                    omsi_sim::human::drone::set_player(omsi_sim::human::drone::PlayerFoot {
+                        kneel,
+                        lift: lift as f32,
+                        rise: rise as f32,
+                        camera: std::env::var_os("J_SEES_CAMERA").map(|_| {
+                            let mut cam = eye_cam;
+                            let seen = placed.as_ref().and_then(|q| q.seen_from());
+                            super::vehicle_camera_seen(p, &mut cam, seen);
+                            cam.position
+                        }),
+                        feet: Some(feet + glam::DVec3::Z * lift),
+                        heading,
+                    });
+                    *walker_off = Some(omsi_net::Walker {
+                        x: feet.x,
+                        y: feet.y,
+                        z: feet.z + lift,
+                        heading: heading as f32,
+                        speed: speed as f32,
+                        course: heading as f32,
+                        ..Default::default()
+                    })
+                    .filter(|_| seat.is_none() && aboard.is_none());
+                    let aboard = aboard.filter(|_| seat.is_none());
+                    let cmd = AvatarCmd { pos: feet, heading, vel, lift, seat, floor: aboard.map(|_| feet.z), aboard };
+                    h.avatar(0, world, cmd, kind);
+                    view_sync::apply_people(h, &mut sim_view.people, world, renderer, scene);
+                }
+            }
             let took = steps::tick_humans(
                 h,
                 &mut sim_view.people,
@@ -1036,6 +1179,26 @@ impl Offscreen<'_> {
                 }
                 p.vehicle.host.humans_on_path_link = h.path_link_counts();
                 p.vehicle.host.humans_on_seat = h.seat_counts();
+            }
+            if let (Some(view), Some((feet, lift, vz, heading, t, seated, aboard))) = (placed.as_mut(), figure) {
+                let body = h.avatar_body(0);
+                let figure = crate::on_foot::Figure {
+                    feet: if seated { body.map_or(feet, |b| b.0) } else { feet },
+                    lift,
+                    vz,
+                    body,
+                    seated,
+                    aboard: aboard.map(|(_, at)| at.z as f64),
+                };
+                let shown = view.frame(world, &figure, heading, t, dt as f64, |add| {
+                    if let Some(p) = player.as_ref() {
+                        add(&p.vehicle);
+                    }
+                    for c in traffic.iter().flat_map(|t| &t.cars) {
+                        add(&c.vehicle);
+                    }
+                });
+                h.avatar_show(0, shown.3);
             }
             if sim_view.people.tracing() {
                 // OMSI_TRACE_PAX wants every frame as a window would draw it
@@ -1081,6 +1244,8 @@ impl Offscreen<'_> {
             ref run_clock,
             ref duty,
             ref mut remotes_off,
+            walker_off,
+            ref mut walkers_off,
             ref mut lan_world_off,
             ref world,
             ref renderer,
@@ -1092,6 +1257,21 @@ impl Offscreen<'_> {
             ref mut real_time,
             ..
         } = *self;
+        // (`J_FIGURE_AT=6=v,9=j`: the player takes another figure at these seconds, as in the menu)
+        if let Ok(plan) = std::env::var("J_FIGURE_AT") {
+            let now = run_clock.run_time;
+            let due = plan.split(',').filter_map(|s| s.split_once('=')).filter(|(t, _)| t.trim().parse::<f64>().is_ok_and(|t| t <= now));
+            if let Some((_, word)) = due.last() {
+                if crate::driver::own::choose(word) {
+                    if let Some(p) = player.as_mut() {
+                        crate::on_foot::renew_driver(p, world, renderer, scene);
+                    }
+                    if let Some(h) = humans_off.as_mut() {
+                        h.avatar_remove(crate::on_foot::AVATAR_KEY);
+                    }
+                }
+            }
+        }
         if let Some(l) = lan_off.as_mut() {
             let listener = if args.cam.is_some() {
                 Some(camera.position)
@@ -1113,13 +1293,10 @@ impl Offscreen<'_> {
                 riders: humans_off.as_ref().map(|h| h.riding()).unwrap_or(0),
                 clock,
                 tour: duty.as_ref().map(|d| format!("{}/{}", d.line, d.tour)),
-                walker: None,
+                walker: walker_off,
                 inside_of: None,
                 radio_keyed: false,
-                figure: player
-                    .as_ref()
-                    .and_then(|p| p.driver.as_ref())
-                    .map(|d| d.human_type().def.path.clone()),
+                figure: crate::driver::own::told(player.as_ref().and_then(|p| p.driver.as_ref()), &args.root),
                 drawn: true,
             };
             let config = args.lan_config();
@@ -1201,6 +1378,15 @@ impl Offscreen<'_> {
                 player.as_mut().map(|p| &mut p.vehicle),
                 traffic.as_ref().map(|t| &t.net),
                 &frame,
+            );
+            crate::on_foot::draw_remote_walkers(
+                &args.root,
+                remotes_off,
+                Some(l),
+                humans_off,
+                (Some(world), Some(renderer), Some(scene)),
+                sim_view,
+                walkers_off,
             );
             crate::view_sync::apply_lan(
                 remotes_off,
@@ -1367,6 +1553,7 @@ impl Offscreen<'_> {
         if let (Some(&ts), Some(base)) = (self.snapshot_times.first(), auto_base) {
             if t_s + dt > ts + base {
                 self.snapshot_times.remove(0);
+                self.foot_demo_snapshots(ts)?;
                 let (pixels, cam) = self.picture_now()?;
                 let path = out.with_file_name(format!(
                     "{}_{ts:.1}.png",

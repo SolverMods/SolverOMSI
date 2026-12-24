@@ -94,11 +94,17 @@ fn src(uv: vec2<f32>, texel: vec2<f32>, x: f32, y: f32) -> vec3<f32> {
 // images", 1995). The alpha carries the picture's whole luminance down the chain for the
 // metering.
 const GLARE_WHITE: f32 = 1.0;
+// A figure's own lamps and lit eyes (`MaterialExtra::shine`) alone have an r between a half and
+// all of g (03_surface.wgsl): a display's is g or more, also through mist, and water has b. (Under
+// a g of a half it may be a house's night map behind a misted pane, and no lamp is that faint.)
+fn is_own_lamp(m: vec4<f32>) -> bool {
+    return m.g >= 0.5 && m.b < 0.1 * m.g && m.r > 0.5 * m.g && m.r < 0.9 * m.g;
+}
 fn is_screen_mask(m: vec4<f32>) -> bool {
     // Clear panes attenuate both screen channels together. Condensation adds only to
     // r; water also has b. Recover the screen code before interpreting a low r as mist.
     let code = m.g / max(m.r, 1e-3);
-    return m.r >= 0.5 || (m.r > 0.004 && m.b < 0.004 &&
+    return m.r >= 0.5 || is_own_lamp(m) || (m.r > 0.004 && m.b < 0.004 &&
         ((code > 0.2 && code < 0.3) || (code > 0.9 && code < 1.1)));
 }
 // A night map's marker is the mask's g in a band the other readings leave free: 0.50..0.89
@@ -118,12 +124,21 @@ fn nightmap_strength(m: vec4<f32>) -> f32 {
     return clamp((m.g - NIGHTMAP_GLOW_MASK_LOW) / NIGHTMAP_GLOW_MASK_SPAN, 0.0, 1.0);
 }
 
+// How strong the halo of a figure's own lamps is (0 to `OWN_HALO`, 1 an LED panel's), or -1
+// for anything else.
+const OWN_HALO: f32 = 1.8;
+fn own_lamp(m: vec4<f32>) -> f32 {
+    let h = clamp((0.85 - m.r / max(m.g, 1e-3)) / 0.3, 0.0, 1.0);
+    return select(-1.0, h * h * OWN_HALO, m.g >= 0.5 && is_own_lamp(m));
+}
+
 fn src_unmasked(uv: vec2<f32>, texel: vec2<f32>, x: f32, y: f32) -> vec4<f32> {
     let at = uv + vec2<f32>(x, y) * texel;
     let m = textureSampleLevel(t_base, s_lin, at, 0.0);
     let c = clean(textureSampleLevel(t_src, s_lin, at, 0.0).rgb);
     let screen = select(0.0, 1.0, is_screen_mask(m));
-    let led = step(LED_MASK, m.g);
+    let own = own_lamp(m);
+    let led = select(step(LED_MASK, m.g), own, own >= 0.0);
     let nightmap = nightmap_strength(m);
     let picture = c * (1.0 - screen);
     let nightmap_source = c * (nightmap * p.e.y);
@@ -529,6 +544,24 @@ fn lut_tone(x: vec3<f32>) -> vec3<f32> {
     return mix(lut_at(u.rg, b0), lut_at(u.rg, min(b0 + 1.0, LUT_N - 1.0)), u.b - b0);
 }
 
+// A figure's own lamps: how much darker (stops) the scene pass draws them at night (03_surface.wgsl
+// has the same number), and the day's contrast for them at any hour (`TONE_CONTRAST_DAY`).
+const OWN_LAMP_EV: f32 = 2.0;
+const OWN_LAMP_CONTRAST: f32 = 1.22;
+
+// A figure's lit eyes keep their colour in every light: they are left out of the metering and of
+// the moment's grade - what the scene pass drew them darker for the night is undone, see
+// `own_lamp_night` there - and the glow, theirs for the most part, does not wash them out.
+fn own_lamp_tone(hdr: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    var c = max(hdr + glow * p.a.x * 0.1, vec3<f32>(0.0));
+    if (p.c.y > 0.0) {
+        c = night_vision(c, p.c.y, p.c.z);
+    }
+    let ev = OWN_LAMP_EV * smoothstep(2.0, 8.0, log2(max(p.c.z, 1e-6)));
+    c = natural_tone(c * vec3<f32>(1.015, 1.0, 0.985) * p.e.z * exp2(ev), OWN_LAMP_CONTRAST);
+    return to_srgb(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
 // The tone-mapped picture, encoded for the display (gamma), dithered.
 fn graded(in: VsOut) -> vec3<f32> {
     let hdr = misted(in.uv, clean(textureSampleLevel(t_src, s_lin, in.uv, 0.0).rgb));
@@ -536,7 +569,11 @@ fn graded(in: VsOut) -> vec3<f32> {
     // the eye's scattered light of what is brighter than the screen, added
     var c = max(hdr + glow * p.a.x, vec3<f32>(0.0));
     var e: vec3<f32>;
-    if (p.d.x > 0.5) {
+    let mdims = vec2<f32>(textureDimensions(t_mask));
+    let mask = textureLoad(t_mask, vec2<i32>(clamp(in.uv, vec2<f32>(0.0), vec2<f32>(0.9999)) * mdims), 0);
+    if (own_lamp(mask) >= 0.0) {
+        e = own_lamp_tone(hdr, glow);
+    } else if (p.d.x > 0.5) {
         if (p.c.y > 0.0) {
             c = night_vision(c, p.c.y, p.c.z);
         }
@@ -604,7 +641,9 @@ fn fs_fxaa(in: VsOut) -> @location(0) vec4<f32> {
     let rgbm = textureSampleLevel(t_src, s_lin, uv, 0.0);
     // the bus's own screens as they are: FXAA took half the contrast out of their
     // letters (the screen mask is this pass's t_base)
-    if (is_screen_mask(textureSampleLevel(t_base, s_lin, uv, 0.0))) {
+    // (a figure's eyes have edges like everything else)
+    let mask = textureSampleLevel(t_base, s_lin, uv, 0.0);
+    if (is_screen_mask(mask) && !is_own_lamp(mask)) {
         return vec4<f32>(from_srgb(rgbm.rgb), 1.0);
     }
     let m = rgbm.a;

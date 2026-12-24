@@ -39,19 +39,32 @@
 //! further back (palming it), rather than letting the rim slide through it.
 
 use cab_fold::{fold_head, omsi_seat_fold};
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DVec3, Mat4, Quat, Vec3};
 use omsi_render::{AlphaMode, MeshId, Renderer, Scene};
 use omsi_sim::human::{
-    Activity, HumanType, Pose, PoseInput, curl_hands, grip_centres, hand_slot, skin, skin_from,
+    Activity, HumanType, Pose, PoseInput, curl_hands, grip_centres, hand_slot, hands, skin, skin_from,
     slots_from_omsi,
 };
 use omsi_sim::human_omsi::{AnimInput, OmsiAnim};
 use std::sync::Arc;
 
+mod body;
+mod cab;
 mod cab_fold;
 mod car;
+mod check;
+mod coil;
+mod ease;
+mod fit;
+mod her;
+pub mod own;
 mod rig;
+mod surround;
+pub use body::Limb;
 pub use car::{DriverCar, PartCar, SnapshotBus};
+pub use check::{Report, check};
+pub use fit::Fit;
+pub use own::{figure_file, own_figure};
 
 use rig::*;
 
@@ -66,6 +79,12 @@ const REST: [f32; 2] = [-70.0, 70.0];
 const RANGE: [(f32, f32); 2] = [(-150.0, -20.0), (20.0, 150.0)];
 /// A hand lets go this far (degrees) past its range at most before the rim slides.
 const SLIP: f32 = 25.0;
+/// ... and a character's, whose arms were tried against the cab as far as they go.
+const HER_SLIP: f32 = 8.0;
+/// How fast a hand still goes with the rim as it lets go, at most (degrees over the whole move);
+/// a character's goes on less far past where it was tried.
+const GO_ON: f32 = 60.0;
+const HER_GO_ON: f32 = 6.0;
 /// How far a fist rolls round the rim (degrees, see `hand_targets`) and the time constant
 /// (s) it rolls with.
 const ROLL: (f32, f32) = (-30.0, 120.0);
@@ -245,6 +264,18 @@ struct Wheel {
     tube: f32,
 }
 
+/// When a bus stands where its driver finds it (see [`DriverFigure::moment`]).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Moment {
+    /// As long after the time before as `update` is told.
+    #[default]
+    After,
+    /// At this time (s) of a clock that runs as the bus moves.
+    At(f64),
+    /// The game is paused.
+    Paused,
+}
+
 pub struct DriverFigure {
     ty: Arc<HumanType>,
     /// The figure's meshes with the fingers closed round the rim (`curl_hands`).
@@ -261,6 +292,12 @@ pub struct DriverFigure {
     /// thickness) that `curled` and `grip_rest` are made for.
     grip_radius: f32,
     pose: Pose,
+    /// The figure's own face, tail and hair, if its type has them (the player's figure), and
+    /// how the seat it sits on moves. (With the bones as last posed.)
+    alive: Option<(omsi_sim::human::figure::Alive, [glam::Affine3A; omsi_sim::human::SLOTS])>,
+    /// Which figure's look its materials have (see `figure_material`).
+    who: u32,
+    ride: Ride,
     meshes: Vec<(MeshId, usize)>,
     skins: Vec<(Vec<Vec3>, Vec<Vec3>)>,
     /// Hip point, floor point in front of the seat, heading (model frame).
@@ -283,6 +320,8 @@ pub struct DriverFigure {
     /// The body drawn in the cab view too, only the head folded away (#3893): the camera is
     /// at the eyes, the rest of the seated figure sits clear of it.
     pub show_body_in_cab: bool,
+    /// Drawn for the driver's own view, its hands or body in the cab (see `place`).
+    at_own_eyes: bool,
     /// Sits as Omsi.exe seats its people, instead of holding the wheel.
     original_pose: bool,
     /// That seated figure was skinned with its head folded (the cab view with the body).
@@ -324,6 +363,32 @@ pub struct DriverFigure {
     /// working it is doing.
     shifter: Option<Shifter>,
     shift: ShiftState,
+    /// Where the hands rest and how far each goes with the rim (`REST`, `RANGE`; a character's
+    /// as her cab has room).
+    rest: [f32; 2],
+    range: [(f32, f32); 2],
+    /// A figure with a skeleton of her own (`omsi_sim::human::character`): what she does.
+    her: Option<Box<her::Her>>,
+    /// Where who looks at her is, in the world, as far as the caller knows: less is worked out of
+    /// a character far away, and one near her she may notice.
+    pub eye: Option<DVec3>,
+    /// The time the bus is drawn at, where the caller knows it: a frame is not as long as what the
+    /// bus moves in it (ticks held back after a hitch, none while paused), and a character feels
+    /// each of those as a blow.
+    pub moment: Moment,
+    /// What the meshes are drawn with, its own.
+    looks: (Vec<omsi_render::MaterialId>, Vec<omsi_render::TextureId>),
+    /// How loud the player whose driver this is speaks now (0 … 1), if they do.
+    pub talking: Option<f32>,
+    /// Whether it is looked out of her own eyes.
+    own_eyes: bool,
+    /// Whether her place in the cab is waited for (a picture is one frame); in the window she is
+    /// first seen when it is known, a second or two after a bus of a new type is.
+    pub patient: bool,
+    /// The seat the figure is on.
+    seat: Option<omsi_vehicle::cabin::PassPos>,
+    /// For how long (s) and how often the steering wheel has been looked for again.
+    sought: (f32, u8),
 }
 
 /// The upper-arm and forearm bone slots of each side (0 left, 1 right) in `Posed::bones`,
@@ -355,8 +420,8 @@ struct Regrip {
 }
 
 impl Regrip {
-    fn new(from: f32, to: f32, dur: f32, rate: f32) -> Regrip {
-        let v = (rate * dur).clamp(-60.0, 60.0);
+    fn new(from: f32, to: f32, dur: f32, rate: f32, go_on: f32) -> Regrip {
+        let v = (rate * dur).clamp(-go_on, go_on);
         Regrip {
             from,
             to,
@@ -413,7 +478,8 @@ impl DriverFigure {
     /// Sit back on the seat with the hands off the wheel (OMSI 2's driver) or lean to hold it
     /// (openOMSI's); the figure is seated again when this changes.
     pub fn set_original_pose(&mut self, on: bool) {
-        if self.original_pose == on {
+        // (a character sits as her cab has room for her, whatever this says)
+        if self.original_pose == on || self.her.is_some() {
             return;
         }
         self.original_pose = on;
@@ -441,7 +507,19 @@ impl DriverFigure {
         pick: u64,
     ) -> Option<DriverFigure> {
         let ty = driver_type(world, pick)?;
-        Self::new_with(world, renderer, scene, v, ty)
+        Self::new_with(world, renderer, scene, v, seat_of(v)?, ty)
+    }
+
+    /// The player at the wheel of their own bus: see [`player_type`]. In a vehicle without a
+    /// `[drivpos]` (most cars) they sit where its driver's view is seen from.
+    pub fn new_player(
+        world: &crate::World,
+        renderer: &Renderer,
+        scene: &mut Scene,
+        v: &impl DriverCar,
+    ) -> Option<DriverFigure> {
+        let seat = seat_of(v).or_else(|| seat_by_view(v.ty()))?;
+        Self::new_with(world, renderer, scene, v, seat, player_type(world)?)
     }
 
     /// The driver as another game has them (LAN): the figure it names by its `.hum` file
@@ -456,11 +534,13 @@ impl DriverFigure {
         pick: u64,
     ) -> Option<DriverFigure> {
         let named = hum
-            .map(|rel| omsi_cfg::resolve_path(&world.root, rel))
-            .filter(|p| omsi_cfg::vfs::exists(p))
+            .and_then(|rel| figure_file(&world.root, rel))
             .and_then(|p| cached_type(&p));
+        // (a player's own figure sits in a car that names no seat too, as in their own game)
+        let own = named.as_ref().is_some_and(|t| own::shared_name(&t.def.path).is_some());
+        let seat = seat_of(v).or_else(|| if own { seat_by_view(v.ty()) } else { None })?;
         let ty = named.or_else(|| driver_type(world, pick))?;
-        Self::new_with(world, renderer, scene, v, ty)
+        Self::new_with(world, renderer, scene, v, seat, ty)
     }
 
     fn new_with(
@@ -468,21 +548,32 @@ impl DriverFigure {
         renderer: &Renderer,
         scene: &mut Scene,
         v: &impl DriverCar,
+        seat: omsi_vehicle::cabin::PassPos,
         ty: Arc<HumanType>,
     ) -> Option<DriverFigure> {
-        let seat = seat_of(v)?;
+        let mut f = Self::bare(v, seat, ty);
+        let ty = f.ty.clone();
         let mut meshes = Vec::new();
         let dirs = ty.texture_dirs(&world.root);
-        for hm in &ty.meshes {
+        for (mi, hm) in ty.meshes.iter().enumerate() {
             let mut mats = Vec::new();
             for (k, m) in hm.materials.iter().enumerate() {
                 let look: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
                 let tex = omsi_texture::find_texture(&m.texture, &look).and_then(|path| {
-                    let t = world
-                        .textures
-                        .get_gpu_fast(&path)
-                        .map(|(img, _)| renderer.add_texture_data(scene, &img));
+                    let read = || world.textures.get_gpu_fast(&path).map(|(img, _)| img);
+                    let img = if ty.character.is_some() || ty.figure.is_some() {
+                        kept_image(&path, read)
+                    } else {
+                        read()
+                    };
+                    let t = img.map(|img| renderer.add_texture_data(scene, &img));
                     world.textures.release(&path);
+                    // (a figure of another tool: its normal maps lie beside its textures)
+                    if let (Some(t), true) = (t, ty.figure.is_some()) {
+                        if let Some(set) = omsi_texture::pbr::load_set(&omsi_texture::pbr::find(&path)) {
+                            renderer.add_pbr_maps(scene, t, &set);
+                        }
+                    }
                     t
                 });
                 let alpha = match hm.alpha.get(k).copied().unwrap_or(0) {
@@ -490,8 +581,17 @@ impl DriverFigure {
                     2 => AlphaMode::Blend,
                     _ => AlphaMode::Opaque,
                 };
-                mats.push(renderer.add_material(scene, tex, alpha, [1.0; 4], false));
+                mats.push(if ty.figure.is_some() {
+                    figure_material(renderer, scene, &ty, m, tex, alpha, f.who)
+                } else {
+                    match tex.filter(|_| glows(&ty, mi, k)) {
+                        Some(t) => shining_material(renderer, scene, t, alpha),
+                        None => renderer.add_material(scene, tex, alpha, [1.0; 4], false),
+                    }
+                });
+                f.looks.1.extend(tex);
             }
+            f.looks.0.extend(&mats);
             let id = renderer.add_mesh(scene, &hm.data);
             let inst = renderer.add_instance(scene, id, v.position(), Mat4::IDENTITY, mats);
             // (hidden until `update` has posed and placed it: drawn as loaded, the figure
@@ -499,6 +599,12 @@ impl DriverFigure {
             renderer.set_params(scene, inst, &[], false, &[]);
             meshes.push((id, inst));
         }
+        f.meshes = meshes;
+        Some(f)
+    }
+
+    /// The figure on the vehicle's seat without anything to draw it with.
+    fn bare(v: &impl DriverCar, seat: omsi_vehicle::cabin::PassPos, ty: Arc<HumanType>) -> DriverFigure {
         let curled = curl_hands(&ty, GRIP_RADIUS);
         let knuckles = (ty.joints.finger - ty.joints.hand)
             .length()
@@ -511,11 +617,15 @@ impl DriverFigure {
                 m.skin
                     .iter()
                     .map(|inf| {
+                        // (the fingers' own bones with their hand's: a joint's middle ring
+                        // has half its weight on either side of it)
                         (0..2)
                             .find(|&side| {
-                                (0..inf.n as usize).any(|j| {
-                                    inf.slot[j] as usize == hand_slot(side) && inf.weight[j] > 0.5
-                                })
+                                (0..inf.n as usize)
+                                    .filter(|&j| hands::hand_of_slot(inf.slot[j] as usize) == Some(side))
+                                    .map(|j| inf.weight[j])
+                                    .sum::<f32>()
+                                    > 0.5
                             })
                             .map(|side| side as i8)
                             .unwrap_or(-1)
@@ -547,7 +657,7 @@ impl DriverFigure {
                     .collect()
             })
             .collect();
-        let grip_rest = grip_centres(&ty, GRIP_RADIUS);
+        let grip_rest = held_bar(&ty, GRIP_RADIUS);
         let mut f = DriverFigure {
             ty,
             curled,
@@ -556,7 +666,10 @@ impl DriverFigure {
             grip_fix: [Vec3::ZERO; 2],
             grip_radius: GRIP_RADIUS,
             pose: Pose::new(0x5eed_d71e),
-            meshes,
+            alive: None,
+            who: NEXT_AT_A_WHEEL.fetch_add(2, std::sync::atomic::Ordering::Relaxed),
+            ride: Ride::default(),
+            meshes: Vec::new(),
             skins: Vec::new(),
             hip: Vec3::ZERO,
             floor: Vec3::ZERO,
@@ -568,6 +681,7 @@ impl DriverFigure {
             base_lean: 0.0,
             show_hands_in_cab: false,
             show_body_in_cab: false,
+            at_own_eyes: false,
             original_pose: false,
             omsi_folded: false,
             shown: false,
@@ -588,9 +702,20 @@ impl DriverFigure {
             shifter: None,
             shift: ShiftState::default(),
             cab: None,
+            rest: REST,
+            range: RANGE,
+            her: None,
+            eye: None,
+            moment: Moment::After,
+            looks: Default::default(),
+            own_eyes: false,
+            talking: None,
+            patient: false,
+            seat: None,
+            sought: (0.0, 0),
         };
         f.seat_in(v, seat);
-        Some(f)
+        f
     }
 
     /// Put the figure into (another) vehicle's driver's seat: `false` when it has none.
@@ -606,6 +731,7 @@ impl DriverFigure {
     }
 
     fn seat_in(&mut self, v: &impl DriverCar, seat: omsi_vehicle::cabin::PassPos) {
+        self.seat = Some(seat.clone());
         let hip = Vec3::from(seat.pos);
         let r = seat.rot.to_radians();
         self.hip = hip;
@@ -616,8 +742,8 @@ impl DriverFigure {
         );
         self.heading = seat.rot;
         self.lamps = seat.illumination;
-        self.wheel = find_wheel(v, hip);
-        self.shifter = find_shifter(v, hip, seat.rot);
+        self.wheel = find_wheel(v, hip, self.ty.character.is_some());
+        self.shifter = find_shifter(v, hip, seat.rot, self.ty.character.is_some());
         self.shift = ShiftState::default();
         let r = self
             .wheel
@@ -626,7 +752,7 @@ impl DriverFigure {
             .unwrap_or(GRIP_RADIUS);
         if (r - self.grip_radius).abs() > 1e-4 {
             self.curled = curl_hands(&self.ty, r);
-            self.grip_rest = grip_centres(&self.ty, r);
+            self.grip_rest = held_bar(&self.ty, r);
             self.grip_radius = r;
         }
         self.sign = 0.0;
@@ -640,6 +766,8 @@ impl DriverFigure {
         self.elbows = None;
         self.frames = [None; 2];
         self.rolls = [None; 2];
+        (self.rest, self.range) = (REST, RANGE);
+        self.her = her::Her::on_seat(&self.ty, 0x5eed_d71e);
         if let Some(sh) = &self.shifter {
             log::debug!(
                 "driver: gear lever (mesh {}, vars {:?}) worked with the {} hand",
@@ -669,12 +797,52 @@ impl DriverFigure {
         );
     }
 
+    /// A character without a steering wheel looks for it a few times more: a dashboard that its
+    /// animations bring within her reach stands there only once the bus's scripts have run.
+    fn seek_wheel(&mut self, v: &impl DriverCar, dt: f32) {
+        const TIMES: u8 = 4;
+        if self.her.is_none() || self.wheel.is_some() || self.sought.1 >= TIMES {
+            return;
+        }
+        self.sought.0 += dt;
+        if self.sought.0 < 0.5 {
+            return;
+        }
+        self.sought = (0.0, self.sought.1 + 1);
+        if find_wheel(v, self.hip, true).is_some() {
+            if let Some(seat) = self.seat.clone() {
+                self.seat_in(v, seat);
+            }
+        }
+    }
+
+    /// Nobody drives this vehicle now: whoever sat at its wheel is not left behind there.
+    pub fn put_away(&mut self, renderer: &Renderer, scene: &mut Scene) {
+        if self.shown {
+            self.hide(renderer, scene);
+        }
+    }
+
     /// Hide the figure (kept for another bus).
     pub fn hide(&mut self, renderer: &Renderer, scene: &mut Scene) {
         for (_, inst) in &self.meshes {
             renderer.set_params(scene, *inst, &[], false, &[]);
         }
         self.shown = false;
+    }
+
+    /// The figure is wanted no more: what it is drawn with goes back to the world. (Only hidden,
+    /// every bus taken left a figure's meshes and textures on the card for good: a character's are
+    /// some 28 MB.)
+    pub fn release(mut self, world: &crate::World, renderer: &Renderer, scene: &mut Scene) {
+        self.hide(renderer, scene);
+        give_back(
+            &mut world.gpu.lock(),
+            renderer,
+            scene,
+            self.meshes,
+            self.looks,
+        );
     }
 
     pub fn follow(&self, renderer: &Renderer, scene: &mut Scene, position: DVec3, body: Mat4) {
@@ -699,7 +867,34 @@ impl DriverFigure {
         self.floor + Vec3::new(h.sin(), h.cos(), 0.0) * self.slide
     }
 
-    fn sit_as_omsi(&mut self, renderer: &Renderer, scene: &mut Scene, fold: bool) {
+    /// Advance the figure's own face, tail and hair, if its type has them, and lay them over
+    /// its `bones`; the weights of the mouth's blend shapes.
+    /// (`hold`: the rim its fingers are closed round, see `AliveInput::hold`; without one the
+    /// hands lie on the lap.)
+    fn liven(&mut self, v: &impl DriverCar, bones: &mut [glam::Affine3A; omsi_sim::human::SLOTS], hold: Option<(f32, [f32; 2])>, dt: f32) -> Option<[f32; omsi_sim::human::face::CHANNELS]> {
+        use omsi_sim::human::figure::{self, Alive, AliveInput, FigureInput};
+        if !Alive::suits(&self.ty) {
+            return None;
+        }
+        let h = self.heading.to_radians();
+        let fwd = Vec3::new(h.sin(), h.cos(), 0.0);
+        let (speed, push) = self.ride.advance(v.position(), v.body_rotation(), fwd, dt);
+        let turning = (self.theta / 200.0).clamp(-0.6, 0.6) + (self.rate / 220.0).clamp(-0.7, 0.7);
+        let input = AliveInput {
+            face: FigureInput { dt, hour: figure::hour(), driving: Some((speed, push)), turning, talking: self.talking, ..Default::default() },
+            sit: true,
+            sway: push,
+            cue: omsi_sim::human::drone::BodyCue { hands: [hands::HandShape::Rest; 2], ..Default::default() },
+            hold,
+            ..Default::default()
+        };
+        let (alive, last) = self.alive.get_or_insert_with(|| (Alive::new(0x7a11), *bones));
+        alive.pose(&self.ty, bones, &input);
+        *last = *bones;
+        alive.mouth().copied()
+    }
+
+    fn sit_as_omsi(&mut self, renderer: &Renderer, scene: &mut Scene, v: &impl DriverCar, fold: bool, dt: f32) {
         let mut anim = OmsiAnim::default();
         anim.advance(
             &self.ty.omsi,
@@ -710,12 +905,16 @@ impl DriverFigure {
                 ..Default::default()
             },
         );
-        let bones = slots_from_omsi(&anim.bones(&self.ty.omsi));
+        let mut bones = slots_from_omsi(&anim.bones(&self.ty.omsi));
+        let face = self.liven(v, &mut bones, None, dt);
         self.skins
             .resize_with(self.ty.meshes.len(), Default::default);
         for (k, m) in self.ty.meshes.iter().enumerate() {
             let (pos, nrm) = &mut self.skins[k];
-            skin(m, &bones, pos, nrm);
+            match &face {
+                Some(w) if self.ty.face_rest(k, w, &mut self.blend) => skin_from(m, &self.blend, &bones, pos, nrm),
+                _ => skin(m, &bones, pos, nrm),
+            }
             if fold {
                 fold_head(m, pos);
             }
@@ -738,16 +937,21 @@ impl DriverFigure {
         show: bool,
         mirror_only: bool,
     ) {
-        if show != self.shown {
+        self.seek_wheel(v, dt);
+        // (a character is first seen when it is known how she sits in this cab: no jump from one
+        // coil of the tail to another before everybody's eyes)
+        let seen = show && self.her_ready(v, mirror_only);
+        if seen != self.shown {
             for (_, inst) in &self.meshes {
-                renderer.set_params(scene, *inst, &[], show, &[]);
+                renderer.set_params(scene, *inst, &[], seen, &[]);
             }
-            self.shown = show;
+            self.shown = seen;
         }
 
         // (in the cab with the hands shown: the figure is drawn in the window's picture too,
         // with everything but the hands folded away, see the skinning below)
         let force_visible_in_cab = mirror_only && (self.show_hands_in_cab || self.show_body_in_cab);
+        self.at_own_eyes = force_visible_in_cab;
         for (_, inst) in &self.meshes {
             renderer.set_mirror_only(
                 scene,
@@ -761,12 +965,24 @@ impl DriverFigure {
         }
 
         if !show {
+            if let Some(her) = &mut self.her {
+                her.unseen();
+            }
+            return;
+        }
+        if self.her.is_some() {
+            // (nothing is worked out for one who cannot be seen yet)
+            if seen {
+                self.update_her(renderer, scene, v, render, dt, mirror_only);
+            }
             return;
         }
         if self.original_pose {
             let want = (mirror_only, self.show_body_in_cab);
-            if let Some(fold) = omsi_seat_fold(self.settled, self.omsi_folded, want) {
-                self.sit_as_omsi(renderer, scene, fold);
+            // (a figure that lives moves on this seat too)
+            let alive = omsi_sim::human::figure::Alive::suits(&self.ty).then_some(want.0 && want.1);
+            if let Some(fold) = omsi_seat_fold(self.settled, self.omsi_folded, want).or(alive) {
+                self.sit_as_omsi(renderer, scene, v, fold, dt);
             }
             self.place(renderer, scene, v, render);
             return;
@@ -956,9 +1172,27 @@ impl DriverFigure {
         self.skins
             .resize_with(self.ty.meshes.len(), Default::default);
         let open = [0, 1].map(|k| self.hands[k].open().max(self.shift_open(k)));
+        // the figure's own face, its tail coiled on the lap and its hair
+        let mut bones = posed.bones;
+        let hold = self.wheel.is_some().then_some((self.grip_radius - FINGER_HALF, open));
+        let face = self.liven(v, &mut bones, hold, dt);
+        let posed = omsi_sim::human::Posed { bones, ..posed };
         for (k, m) in self.ty.meshes.iter().enumerate() {
             let (pos, nrm) = &mut self.skins[k];
-            if open.iter().any(|&o| o > 0.01) {
+            if let (Some(w), 0) = (face.as_ref(), k) {
+                let blend = &mut self.blend;
+                blend.0.clone_from(&self.curled[k].0);
+                blend.1.clone_from(&self.curled[k].1);
+                for (i, side) in self.hand_of[k].iter().enumerate() {
+                    if *side >= 0 && open[*side as usize] > 0.01 {
+                        let o = open[*side as usize];
+                        blend.0[i] = blend.0[i].lerp(m.data.positions[i], o);
+                        blend.1[i] = blend.1[i].lerp(m.data.normals[i], o).normalize_or_zero();
+                    }
+                }
+                self.ty.face_add(0, w, blend);
+                skin_from(m, blend, &posed.bones, pos, nrm);
+            } else if open.iter().any(|&o| o > 0.01) {
                 // a hand on its way to a new hold opens its fingers
                 let blend = &mut self.blend;
                 blend.0.clone_from(&self.curled[k].0);
@@ -1014,6 +1248,7 @@ impl DriverFigure {
 
             renderer.update_mesh(scene, self.meshes[k].0, pos, nrm, &m.data.uvs);
         }
+        omsi_sim::human::tail::debug_dump("driver", &self.ty, &self.skins);
         self.place(renderer, scene, v, render);
     }
 
@@ -1031,6 +1266,16 @@ impl DriverFigure {
         let anchor = self.anchor() + Vec3::Z * v.seat_travel();
         let at = v.position() + body.transform_point3(anchor).as_dvec3();
         let xf = body * Mat4::from_rotation_z(-h);
+        if let Some(mut look) = self.alive.as_ref().and_then(|(a, bones)| a.look(&self.ty, bones, Quat::from_mat4(&xf))) {
+            if self.at_own_eyes {
+                // (seen from its own seat by night, a figure's eyes would light its arms up
+                // before the driver's nose)
+                look[10][3] *= 0.25;
+            }
+            for m in &self.looks.0 {
+                renderer.set_figure_look(scene, *m, &look);
+            }
+        }
         // lit by the seat's four lamps as Omsi.exe lights a seated person (0x62f7b8 enables
         // them as Direct3D lights for the figure): the bus meshes' point lights, coloured,
         // falling off with distance and only on the side facing them. (A flat warm term of
@@ -1077,6 +1322,19 @@ impl DriverFigure {
         let seen = up_now.dot(right).atan2(up_now.dot(up)).to_degrees();
         let by_var =
             v.var(&w.var).unwrap_or(0.0) * v.anim_factor(w.mesh, w.anim).unwrap_or(w.factor);
+        if let Some(her) = &mut self.her {
+            let (way, was) = (self.sign, her.wheel_was.replace((seen, by_var)));
+            self.sign = way_round(was, (seen, by_var), way);
+            let theta = (by_var * self.sign).clamp(-3600.0, 3600.0);
+            if self.sign != way && self.hands_placed {
+                // (the other way round than it was taken to be: the hands stay where they are)
+                let on = self.last_theta - theta;
+                self.hands.iter_mut().for_each(|h| h.on_rim += on);
+                self.last_theta = theta;
+            }
+            self.theta = theta;
+            return Some(theta);
+        }
         if seen.abs() > 10.0 && seen.abs() < 170.0 {
             self.sign = if wrap(by_var - seen).abs() <= wrap(-by_var - seen).abs() {
                 1.0
@@ -1113,7 +1371,7 @@ impl DriverFigure {
         if !self.hands_placed {
             for k in 0..2 {
                 self.hands[k] = Hand {
-                    on_rim: REST[k] - theta,
+                    on_rim: self.rest[k] - theta,
                     mv: None,
                 };
             }
@@ -1143,7 +1401,13 @@ impl DriverFigure {
                 }
             }
         }
-        let inside = |k: usize, a: f32| a >= RANGE[k].0 && a <= RANGE[k].1;
+        let (slip, go_on) = if self.her.is_some() {
+            (HER_SLIP, HER_GO_ON)
+        } else {
+            (SLIP, GO_ON)
+        };
+        let range = self.range;
+        let inside = |k: usize, a: f32| a >= range[k].0 && a <= range[k].1;
         // The hand that is off at the gear lever holds nothing: it takes no part in the
         // shuffling, and the other one must not let go meanwhile.
         let away = self.away();
@@ -1154,7 +1418,7 @@ impl DriverFigure {
         let mut order = [0usize, 1];
         let out_by = |h: &Hand, k: usize| {
             let a = h.on_rim + theta;
-            (RANGE[k].0 - a).max(a - RANGE[k].1)
+            (range[k].0 - a).max(a - range[k].1)
         };
         if out_by(&self.hands[1], 1) > out_by(&self.hands[0], 0) {
             order = [1, 0];
@@ -1164,6 +1428,12 @@ impl DriverFigure {
         let lead = (self.rate * REGRIP_LEAD).clamp(-LEAD_MAX, LEAD_MAX);
         for k in order {
             if self.hands[k].mv.is_some() || away[k] {
+                if away[k] && self.her.is_some() {
+                    // (what she comes back to is not left to go round with the wheel)
+                    let (lo, hi) = range[k];
+                    self.hands[k].on_rim =
+                        (self.hands[k].on_rim + theta).clamp(lo - slip, hi + slip) - theta;
+                }
                 continue;
             }
             let a = self.hands[k].on_rim + theta;
@@ -1171,7 +1441,7 @@ impl DriverFigure {
             if inside(k, a) && inside(k, ahead) {
                 continue;
             }
-            let (lo, hi) = RANGE[k];
+            let (lo, hi) = self.range[k];
             // With the other hand at the gear lever this one is the wheel's only: it pushes
             // the wheel round as far as it goes and only then takes it again further back.
             let lone = away[1 - k];
@@ -1189,13 +1459,9 @@ impl DriverFigure {
                 } else {
                     ahead > hi
                 };
-                let to = if up {
-                    lo + REGRIP_BACK
-                } else {
-                    hi - REGRIP_BACK
-                };
-                let to = if (to - REST[k]).abs() > 90.0 {
-                    REST[k]
+                let to = regrip_to((lo, hi), up);
+                let to = if (to - self.rest[k]).abs() > 90.0 {
+                    self.rest[k]
                 } else {
                     to
                 };
@@ -1208,21 +1474,21 @@ impl DriverFigure {
                 let dur = dur.max(0.32);
                 self.hands[k] = Hand {
                     on_rim: self.hands[k].on_rim,
-                    mv: Some(Regrip::new(from, to, dur, self.rate)),
+                    mv: Some(Regrip::new(from, to, dur, self.rate, go_on)),
                 };
             } else {
                 // the rim slides through the hand past its range: the hand goes on with it
                 // less and less over SLIP degrees (stopped dead at a limit, it jumped)
-                let (lo, hi) = RANGE[k];
+                let (lo, hi) = self.range[k];
                 let before = self.hands[k].on_rim + theta - turned;
                 let over = (lo - before).max(before - hi).max(0.0);
                 let outward = (before > hi && turned > 0.0) || (before < lo && turned < 0.0);
                 let follow = if outward {
-                    1.0 - smooth(over / SLIP)
+                    1.0 - smooth(over / slip)
                 } else {
                     1.0
                 };
-                let now = (before + turned * follow).clamp(lo - SLIP, hi + SLIP);
+                let now = (before + turned * follow).clamp(lo - slip, hi + slip);
                 self.hands[k].on_rim = now - theta;
             }
         }
@@ -1230,15 +1496,17 @@ impl DriverFigure {
             && self.hands.iter().all(|h| h.mv.is_none())
             && !away.iter().any(|&a| a)
         {
-            let far = |k: usize| (self.hands[k].on_rim + theta - REST[k]).abs();
+            let far = |k: usize| (self.hands[k].on_rim + theta - self.rest[k]).abs();
             let k = if far(0) >= far(1) { 0 } else { 1 };
-            if far(k) > 22.0 {
+            // (a character's gestures start from where her hands rest)
+            if far(k) > if self.her.is_some() { 5.0 } else { 22.0 } {
                 let from = self.hands[k].on_rim + theta;
                 self.hands[k].mv = Some(Regrip::new(
                     from,
-                    REST[k],
-                    0.45 + (REST[k] - from).abs() / 300.0,
+                    self.rest[k],
+                    0.45 + (self.rest[k] - from).abs() / 300.0,
                     0.0,
+                    go_on,
                 ));
                 self.still = 0.0;
             }
@@ -1263,44 +1531,20 @@ impl DriverFigure {
         for k in 0..2 {
             let (seen, lift) = self.hands[k].seen(self.theta);
             let a = seen.to_radians();
-            let radial = (up * a.cos() + right * a.sin()).normalize_or(up);
-            let along = (right * a.cos() - up * a.sin()).normalize_or(right);
+            let (radial, along) = rim_at(up, right, a);
             let tube = centre + radial * w.radius + (axis * 0.85 + radial * 0.3) * (LIFT * lift);
             // the forearm: from the elbow as last posed, else from about where it will be
             let elbow = self.elbows.map(|e| e[k]).unwrap_or(
                 self.hip + Vec3::Z * 0.2 - fwd * 0.05 + (tube - centre).with_z(0.0) * 0.5,
             );
             let fore = (tube - elbow).normalize_or(fwd);
-            // How far the fist is rolled round the rim (0: the fingers out over the rim's
-            // outer edge, the palm on it from the driver's side; 90: the knuckles turned away
-            // from the driver, the palm towards the wheel's middle, as round an upright
-            // wheel's sides): as near the forearm's line as it goes, within what a wrist does.
-            // Where the forearm runs along the rim (the sides of a flat wheel) its line says
-            // nothing about the roll and the fist keeps to the plain grip over the outer edge
-            // (taken from the line alone, the palm flipped over there from frame to frame).
-            let (e1, e2) = (radial, -axis);
-            let proj = fore - along * along.dot(fore);
-            let want = proj
-                .dot(e2)
-                .atan2(proj.dot(e1))
-                .to_degrees()
-                .clamp(ROLL.0, ROLL.1);
-            let want = ROLL_PLAIN + (want - ROLL_PLAIN) * smooth((proj.length() - 0.2) / 0.4);
+            let want = roll_for(fore, radial, along, axis);
             let roll = match self.rolls[k] {
                 Some(r) if dt > 0.0 => r + (want - r) * (1.0 - (-dt / ROLL_EASE).exp()),
                 _ => want,
             };
             self.rolls[k] = Some(roll);
-            let (sr, cr) = roll.to_radians().sin_cos();
-            let across = (e1 * cr + e2 * sr).normalize_or(e1);
-            // the rim held diagonally, the knuckles turned towards the forearm's line
-            let dir = turn_towards(across, fore, DIAGONAL.to_radians());
-            // a right hand's thumb lies towards the top of the wheel on its right side, a
-            // left hand's likewise on its left: the fingers close round the rim the way that
-            // puts it there (the other way round was a mirrored hand, the thumb pointing down
-            // the rim and the fingers held in over the top)
-            let palm = dir.cross(along).normalize_or(-axis);
-            let palm = (palm - dir * dir.dot(palm)).normalize_or(palm);
+            let (dir, palm) = fist_at(roll, fore, radial, along, axis);
             // The hand that works the gear lever leaves the rim for the knob (a little
             // lifted on the way) and turns into the hold the knob asks for.
             let mut tube = tube;
@@ -1467,6 +1711,12 @@ impl DriverFigure {
         if let Some(sh) = &self.shifter {
             a[sh.hand] = self.shift.w > 0.0;
         }
+        if let Some(her) = &self.her {
+            // (a gesture has taken it)
+            for (a, off) in a.iter_mut().zip(her.hand_off()) {
+                *a |= off > 0.05;
+            }
+        }
         a
     }
 
@@ -1499,7 +1749,7 @@ impl DriverFigure {
         // The hand left on the rim: is the wheel being turned too much for one hand?
         let other = 1 - hand;
         let a = self.hands[other].on_rim + self.theta;
-        let out = (RANGE[other].0 - a).max(a - RANGE[other].1);
+        let out = (self.range[other].0 - a).max(a - self.range[other].1);
         let busy = self.rate.abs() > 70.0 || out > 5.0;
         let calm = self.rate.abs() < 60.0 && out <= 0.0;
         let hands_free = self.hands[0].mv.is_none() && self.hands[1].mv.is_none();
@@ -1568,7 +1818,8 @@ impl DriverFigure {
             }
         }
 
-        let want = (st.stopped && st.cool <= 0.0 && calm) || st.pending;
+        let rests = self.her.as_ref().is_none_or(|h| h.fit.lever_rest);
+        let want = (st.stopped && rests && st.cool <= 0.0 && calm) || st.pending;
         // Set when the hand sets out for the knob this frame: whether for a shift.
         let mut start: Option<bool> = None;
         match st.phase {
@@ -1606,7 +1857,7 @@ impl DriverFigure {
                 if busy && st.idle > 0.8 {
                     st.phase = ShiftPhase::Back;
                     st.cool = 1.5;
-                } else if !st.stopped && st.idle > HOLD_AFTER && st.stroke >= 1.0 {
+                } else if !(st.stopped && rests) && st.idle > HOLD_AFTER && st.stroke >= 1.0 {
                     st.phase = ShiftPhase::Back;
                 }
             }
@@ -1676,6 +1927,55 @@ impl DriverFigure {
     }
 }
 
+/// Where the closed hands hold a bar the fingers go round at `radius` (its own and their half
+/// thickness), rest frame: fingers with bones of their own lie where they say.
+fn held_bar(ty: &HumanType, radius: f32) -> [Option<Vec3>; 2] {
+    match &ty.hands {
+        Some(h) => h.bar(radius - FINGER_HALF),
+        None => grip_centres(ty, radius),
+    }
+}
+
+/// Out to the rim and along it at `a` (radians from the top, clockwise seen by the driver).
+fn rim_at(up: Vec3, right: Vec3, a: f32) -> (Vec3, Vec3) {
+    (
+        (up * a.cos() + right * a.sin()).normalize_or(up),
+        (right * a.cos() - up * a.sin()).normalize_or(right),
+    )
+}
+
+/// How far the fist is rolled round the rim (0: the fingers out over the rim's outer edge, the
+/// palm on it from the driver's side; 90: the knuckles turned away from the driver, the palm
+/// towards the wheel's middle, as round an upright wheel's sides): as near the forearm's line
+/// as it goes, within what a wrist does. Where the forearm runs along the rim (the sides of a
+/// flat wheel) its line says nothing about the roll and the fist keeps to the plain grip over
+/// the outer edge (taken from the line alone, the palm flipped over there from frame to frame).
+fn roll_for(fore: Vec3, radial: Vec3, along: Vec3, axis: Vec3) -> f32 {
+    let (e1, e2) = (radial, -axis);
+    let proj = fore - along * along.dot(fore);
+    let want = proj
+        .dot(e2)
+        .atan2(proj.dot(e1))
+        .to_degrees()
+        .clamp(ROLL.0, ROLL.1);
+    ROLL_PLAIN + (want - ROLL_PLAIN) * smooth((proj.length() - 0.2) / 0.4)
+}
+
+/// How a hand rolled so far round the rim lies: wrist to knuckles, and the way its palm faces.
+fn fist_at(roll: f32, fore: Vec3, radial: Vec3, along: Vec3, axis: Vec3) -> (Vec3, Vec3) {
+    let (e1, e2) = (radial, -axis);
+    let (sr, cr) = roll.to_radians().sin_cos();
+    let across = (e1 * cr + e2 * sr).normalize_or(e1);
+    // the rim held diagonally, the knuckles turned towards the forearm's line
+    let dir = turn_towards(across, fore, DIAGONAL.to_radians());
+    // a right hand's thumb lies towards the top of the wheel on its right side, a left hand's
+    // likewise on its left: the fingers close round the rim the way that puts it there (the
+    // other way round was a mirrored hand, the thumb pointing down the rim and the fingers held
+    // in over the top)
+    let palm = dir.cross(along).normalize_or(-axis);
+    (dir, (palm - dir * dir.dot(palm)).normalize_or(palm))
+}
+
 fn frame_quat(d: Vec3, p: Vec3) -> glam::Quat {
     glam::Quat::from_mat3(&glam::Mat3::from_cols(d, p, d.cross(p))).normalize()
 }
@@ -1683,6 +1983,27 @@ fn frame_quat(d: Vec3, p: Vec3) -> glam::Quat {
 /// The vehicle's first `[drivpos]` (as the vehicle gives it, see `DriverCar::driver_seat`).
 fn seat_of(v: &impl DriverCar) -> Option<omsi_vehicle::cabin::PassPos> {
     v.driver_seat()
+}
+
+/// A driver's seat for a vehicle that names none: under the eyes of its driver's view, as far as
+/// it is in the buses that have both (the middle of 113).
+fn seat_by_view(ty: &omsi_sim::VehicleType) -> Option<omsi_vehicle::cabin::PassPos> {
+    let views = &ty.def.cameras_driver;
+    let eye = views.get(ty.def.camera_std % views.len().max(1))?.pos;
+    // (in a car lower down, under its roof: a character with a cap came out through it)
+    let down = if eye[2] < 1.4 { 0.9 } else { 0.73 };
+    let hip = [eye[0], eye[1] + 0.11, eye[2] - down];
+    log::info!("driver: no [drivpos] here: a seat under the driver's view at ({:.2}, {:.2}, {:.2})", hip[0], hip[1], hip[2]);
+    Some(omsi_vehicle::cabin::PassPos {
+        pos: hip,
+        // (a car's floor is close under the seat)
+        height: (hip[2] - 0.12).clamp(0.3, 0.43),
+        rot: 0.0,
+        illumination: [0, 1, 2, 3],
+        file_index: 0,
+        switch_var: None,
+        taken_var: None,
+    })
 }
 
 pub use omsi_sim::vehicle::{cabin_of, part_cab_seat};
@@ -1716,18 +2037,81 @@ fn wrap(a: f32) -> f32 {
     (a + 540.0).rem_euclid(360.0) - 180.0
 }
 
+/// The figures whose looks are kept apart (`omsi_render::MaterialExtra::figure`; two that share
+/// a number share a face): every one at a wheel has the next even number, those on foot (the
+/// player's, the other players') the odd ones, see [`on_foot`].
+static NEXT_AT_A_WHEEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The number of the `n`-th figure on foot for [`figure_material`].
+pub fn on_foot(n: usize) -> u32 {
+    n as u32 * 2 + 1
+}
+
+/// The material of a player figure's surface (a type with `HumanType::figure`): what it is by
+/// its texture's name (the visor's screen, hair, shell, lamps …), with its glTF factors.
+pub fn figure_material(
+    renderer: &Renderer,
+    scene: &mut Scene,
+    ty: &HumanType,
+    m: &omsi_o3d::Material,
+    tex: Option<omsi_render::TextureId>,
+    alpha: AlphaMode,
+    who: u32,
+) -> omsi_render::MaterialId {
+    let kind = omsi_render::FigureKind::from_number(omsi_sim::human::figure::surface_kind(&m.texture));
+    let factors = m.metallic_roughness.filter(|_| ty.figure.is_some());
+    let extra = omsi_render::MaterialExtra {
+        // (a body: its cut-out hair and clothes are not leaves)
+        solid: true,
+        figure: kind.map(|k| (k, who)),
+        pbr: omsi_render::PbrFactors { metallic: factors.map(|f| f[0]), roughness: factors.map(|f| f[1]), ..Default::default() },
+        ..Default::default()
+    };
+    renderer.add_material_extra(scene, tex, alpha, [1.0; 4], false, None, None, None, None, [0.0; 3], extra)
+}
+
+/// How the driver's seat moves over the ground: the figure on it answers to it.
+#[derive(Default)]
+struct Ride {
+    last: Option<DVec3>,
+    vel: Vec3,
+    acc: Vec3,
+}
+
+impl Ride {
+    /// The speed (m/s) and the push of the seat (m/s²: x to the driver's right, y forwards),
+    /// `fwd` where the seat faces in the bus's frame.
+    fn advance(&mut self, at: DVec3, body: Mat4, fwd: Vec3, dt: f32) -> (f32, glam::Vec2) {
+        let was = self.last.replace(at);
+        if dt > 1e-4 {
+            let step = was.map_or(Vec3::ZERO, |w| (at - w).as_vec3());
+            if step.length() > 3.0 + 60.0 * dt {
+                // (the bus was put somewhere else)
+                *self = Ride { last: Some(at), ..Default::default() };
+            } else {
+                // (twice smoothed: the steps between frames are uneven)
+                let vel = self.vel + (step / dt - self.vel) * (1.0 - (-dt / 0.10).exp());
+                let acc = (vel - self.vel) / dt;
+                self.acc += (acc - self.acc) * (1.0 - (-dt / 0.12).exp());
+                self.vel = vel;
+            }
+        }
+        let f = body.transform_vector3(fwd).normalize_or(Vec3::Y);
+        let r = f.cross(body.transform_vector3(Vec3::Z)).normalize_or(Vec3::X);
+        (self.vel.length(), glam::Vec2::new(self.acc.dot(r), self.acc.dot(f)))
+    }
+}
+
 /// The driver figure: one of the map's `drivers.txt` (the human files OMSI draws at the
 /// wheel of its buses - Spandau and Grundorf name `humans\\axyz\\man01.hum`; OMSI
 /// reads the list with the map, the original), chosen by `pick`; without the list OMSI's own
 /// driver figure `Humans/*/DBC_man04_driver.hum`. Each file is read once.
-/// The figure `DriverFigure::new` gives a driver with this `pick` (0: the player): also the
-/// player's figure on foot, so that getting out of the bus or having none changes no clothes.
+/// The figure `DriverFigure::new` gives a driver with this `pick` (the player's: [`player_type`]).
 pub fn driver_type(world: &crate::World, pick: u64) -> Option<Arc<HumanType>> {
-    let listed: Vec<std::path::PathBuf> =
-        omsi_map::ailists::load_list(&world.map_dir.join("drivers.txt"))
-            .iter()
-            .map(|l| omsi_cfg::resolve_path(&world.root, l))
-            .collect();
+    let listed: Vec<std::path::PathBuf> = omsi_map::ailists::load_list(&world.map_dir.join("drivers.txt"))
+        .iter()
+        .map(|l| omsi_cfg::resolve_path(&world.root, l))
+        .collect();
     let path = if listed.is_empty() {
         let mut found: Vec<std::path::PathBuf> = Vec::new();
         for r in omsi_cfg::content_dirs("Humans") {
@@ -1738,7 +2122,8 @@ pub fn driver_type(world: &crate::World, pick: u64) -> Option<Arc<HumanType>> {
                 let d = r.join(&group);
                 for (n, _) in omsi_cfg::vfs::list_dir(&d).unwrap_or_default() {
                     let lower = n.to_string_lossy().to_ascii_lowercase();
-                    if lower.ends_with(".hum") && lower.contains("driver") {
+                    // (nor a figure that is the player's to choose)
+                    if lower.ends_with(".hum") && lower.contains("driver") && !own::is_own(&lower) {
                         found.push(d.join(&n));
                     }
                 }
@@ -1759,21 +2144,289 @@ pub fn driver_type(world: &crate::World, pick: u64) -> Option<Arc<HumanType>> {
     cached_type(&path)
 }
 
+/// The player's figure: their own, else the map's (`driver_type` pick 0).
+pub fn player_type(world: &crate::World) -> Option<Arc<HumanType>> {
+    own_figure(&world.root).or_else(|| driver_type(world, 0))
+}
+
+/// How brightly a character's visor and lamps shine and how strong their halo is
+/// (`MaterialExtra::shine`): just the picture's white - over it the tone curve bleaches the
+/// yellow of the eyes to cream.
+const SHINE: [f32; 2] = [1.0, 1.0];
+
+/// The material of what shines by itself on a figure ([`glows`]): its own light in the texture's
+/// colour, by day as by night. (Not an unlit one: that is a screen's, held under white by day and
+/// dimmed to a seventh by night.)
+pub fn shining_material(
+    renderer: &Renderer,
+    scene: &mut Scene,
+    tex: omsi_render::TextureId,
+    alpha: AlphaMode,
+) -> omsi_render::MaterialId {
+    let extra = omsi_render::MaterialExtra {
+        solid: true,
+        shine: SHINE,
+        ..Default::default()
+    };
+    renderer.add_material_extra(
+        scene,
+        Some(tex),
+        alpha,
+        [1.0; 4],
+        false,
+        None,
+        None,
+        None,
+        None,
+        [1.0; 3],
+        extra,
+    )
+}
+
+/// Whether material `k` of mesh `mesh` shines by itself (a character's visor and lamps): see
+/// [`shining_material`].
+pub fn glows(ty: &HumanType, mesh: usize, k: usize) -> bool {
+    ty.character
+        .as_ref()
+        .is_some_and(|c| c.emissive(mesh).get(k).copied().unwrap_or(false))
+}
+
 /// A driver figure's type, read once per file.
 pub fn cached_type(path: &std::path::Path) -> Option<Arc<HumanType>> {
+    type Read = Arc<std::sync::OnceLock<Option<Arc<HumanType>>>>;
     static TYPES: std::sync::Mutex<
-        Option<std::collections::HashMap<std::path::PathBuf, Option<Arc<HumanType>>>>,
+        Option<std::collections::HashMap<std::path::PathBuf, Read>>,
     > = std::sync::Mutex::new(None);
-    let path = path.to_path_buf();
-    let mut types = TYPES.lock().unwrap_or_else(|e| e.into_inner());
-    types
-        .get_or_insert_with(Default::default)
-        .entry(path.clone())
-        .or_insert_with(|| {
-            HumanType::load(&path)
-                .map_err(|e| log::warn!("driver {}: {e:#}", path.display()))
-                .ok()
-                .map(Arc::new)
-        })
-        .clone()
+    // (the list is free while a file is read: `own::read_ahead` reads big ones on its thread, and
+    // only who asks for that very one waits for it)
+    let read = {
+        let mut types = TYPES.lock().unwrap_or_else(|e| e.into_inner());
+        types.get_or_insert_with(Default::default).entry(path.to_path_buf()).or_default().clone()
+    };
+    read.get_or_init(|| {
+        HumanType::load(path)
+            .map_err(|e| log::warn!("driver {}: {e:#}", path.display()))
+            .ok()
+            .map(Arc::new)
+    })
+    .clone()
+}
+
+/// A character's texture as it was `read` the first time: hers take a seventh of a second to
+/// decode, which is seen when she only changes the bus. (There are a handful of them; an ordinary
+/// driver's, small ones, are read again as ever.)
+fn kept_image(
+    path: &std::path::Path,
+    read: impl FnOnce() -> Option<Arc<omsi_texture::TextureData>>,
+) -> Option<Arc<omsi_texture::TextureData>> {
+    type Kept = std::collections::HashMap<std::path::PathBuf, Arc<omsi_texture::TextureData>>;
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_with(Default::default);
+    if let Some(img) = kept.get(path) {
+        return Some(img.clone());
+    }
+    let img = read()?;
+    kept.insert(path.to_path_buf(), img.clone());
+    Some(img)
+}
+
+/// Which way (1 or -1) a character's wheel turns with its variable, from how it is `seen` turned
+/// and how far the variable has it, now and a moment ago: the way both change; before it has moved,
+/// where they say the same. (Some wheels are drawn a quarter turn round with the road wheels
+/// straight: by the angle alone those turned the other way now and then.)
+fn way_round(was: Option<(f32, f32)>, (seen, by_var): (f32, f32), so_far: f32) -> f32 {
+    if let Some((seen_then, then)) = was {
+        let (a, b) = (wrap(seen - seen_then), by_var - then);
+        if (0.2..90.0).contains(&b.abs()) && (a.abs() - b.abs()).abs() < 0.3 * b.abs() {
+            return if a * b > 0.0 { 1.0 } else { -1.0 };
+        }
+    }
+    let same = |sign: f32| wrap(by_var * sign - seen).abs() < 2.0;
+    match so_far {
+        0.0 if same(-1.0) && !same(1.0) => -1.0,
+        0.0 => 1.0,
+        way => way,
+    }
+}
+
+/// Where on the rim (degrees, seen from the seat) a hand turned out of its range takes hold
+/// again: `up` out of its upper end.
+fn regrip_to((lo, hi): (f32, f32), up: bool) -> f32 {
+    // (in a cab with little room for her elbows the whole range may be less than that: a hold
+    // past its other end was let go of again at once, and so for ever, on a wheel held still)
+    let back = REGRIP_BACK.min((hi - lo) * 0.5);
+    if up { lo + back } else { hi - back }
+}
+
+/// A figure's meshes with their instances, and the materials and textures they are drawn with,
+/// for whoever needs one next.
+fn give_back(
+    gpu: &mut crate::GpuCache,
+    renderer: &Renderer,
+    scene: &mut Scene,
+    meshes: Vec<(MeshId, usize)>,
+    looks: (Vec<omsi_render::MaterialId>, Vec<omsi_render::TextureId>),
+) {
+    for (mesh, inst) in meshes {
+        renderer.remove_instance(scene, inst);
+        let slots = renderer.instance_slots(scene, inst);
+        gpu.free_instances.entry(slots).or_default().push(inst);
+        renderer.free_mesh(scene, mesh);
+        gpu.free_meshes.push(mesh);
+    }
+    for m in looks.0 {
+        gpu.free_material(renderer, scene, m);
+    }
+    for t in looks.1 {
+        renderer.free_texture(scene, t);
+        gpu.free_textures.push(t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_figure_let_go_leaves_nothing_on_the_card() {
+        let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+        d.backends = wgpu::Backends::NOOP;
+        d.backend_options.noop = wgpu::NoopBackendOptions { enable: true };
+        let options = omsi_render::RenderOptions {
+            msaa: 1,
+            ssao: false,
+            shadow_size: 1024,
+            ..Default::default()
+        };
+        let renderer = pollster::block_on(Renderer::new_with(
+            &wgpu::Instance::new(d),
+            None,
+            Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+            options,
+        ))
+        .unwrap();
+        let mut scene = renderer.new_scene();
+        let before = renderer.texture_bytes(&scene);
+        let mut gpu = crate::GpuCache::default();
+        let data = omsi_geometry::MeshData {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![glam::Vec2::ZERO; 3],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let tex = renderer.add_texture(
+            &mut scene,
+            &omsi_texture::Image {
+                width: 64,
+                height: 64,
+                rgba: vec![255; 64 * 64 * 4],
+                has_alpha: false,
+            },
+            false,
+        );
+        let mats = vec![
+            shining_material(&renderer, &mut scene, tex, AlphaMode::Opaque),
+            renderer.add_material(&mut scene, Some(tex), AlphaMode::Test, [1.0; 4], false),
+        ];
+        let mesh = renderer.add_mesh(&mut scene, &data);
+        let inst =
+            renderer.add_instance(&mut scene, mesh, DVec3::ZERO, Mat4::IDENTITY, mats.clone());
+        // (posed for a picture that is not drawn any more)
+        renderer.update_mesh(&mut scene, mesh, &data.positions, &data.normals, &data.uvs);
+        assert!(renderer.texture_bytes(&scene) > before + 16_000);
+        give_back(
+            &mut gpu,
+            &renderer,
+            &mut scene,
+            vec![(mesh, inst)],
+            (mats, vec![tex]),
+        );
+        assert_eq!(renderer.texture_bytes(&scene), before);
+        assert_eq!(
+            (
+                gpu.free_meshes.pop(),
+                gpu.free_textures.pop(),
+                gpu.free_instances.values_mut().find_map(|l| l.pop())
+            ),
+            (Some(mesh), Some(tex), Some(inst))
+        );
+    }
+
+    #[test]
+    fn a_wheel_drawn_a_quarter_turn_round_turns_one_way_only() {
+        for (sign, off) in [
+            (1.0f32, 0.0f32),
+            (-1.0, 0.0),
+            (1.0, 90.0),
+            (-1.0, 90.0),
+            (1.0, -133.0),
+            (-1.0, 180.0),
+        ] {
+            let (mut was, mut way) = (None, 0.0);
+            let mut x = 0.0f32;
+            for k in 0..900 {
+                x += if (200..600).contains(&k) { -4.0 } else { 4.0 };
+                // (held still now and then)
+                for _ in 0..1 + k % 2 {
+                    let now = (wrap(x * sign + off), x);
+                    way = way_round(was.replace(now), now, way);
+                    // (known from the second look on, at any angle)
+                    assert!(k == 0 || way == sign, "{sign} {off} at {x}: {way}");
+                }
+            }
+        }
+        // parked with the wheels turned: known at once where it is drawn as it says
+        assert_eq!(way_round(None, (-40.0, 400.0), 0.0), -1.0);
+    }
+
+    #[test]
+    fn a_characters_picture_is_read_once() {
+        let path = std::path::Path::new("a figure of this test/body.png");
+        let picture = Arc::new(omsi_texture::TextureData {
+            width: 1,
+            height: 1,
+            format: omsi_texture::PixelFormat::Rgba8,
+            levels: vec![vec![255; 4]],
+            has_alpha: false,
+            gpu_mips: false,
+        });
+        let mut read = 0;
+        for _ in 0..3 {
+            let got = kept_image(path, || {
+                read += 1;
+                Some(picture.clone())
+            });
+            assert!(got.is_some_and(|g| Arc::ptr_eq(&g, &picture)));
+        }
+        assert_eq!(read, 1);
+        // (one that cannot be read is tried again)
+        let missing = std::path::Path::new("a figure of this test/none.png");
+        assert!(
+            kept_image(missing, || None).is_none()
+                && kept_image(missing, || Some(picture.clone())).is_some()
+        );
+    }
+
+    #[test]
+    fn a_hand_takes_hold_again_well_inside_its_range_however_narrow_the_cab() {
+        for (lo, hi) in [
+            RANGE[0],
+            RANGE[1],
+            (55.0, 87.5),
+            (-87.5, -55.0),
+            (50.0, 95.0),
+        ] {
+            for up in [false, true] {
+                let to = regrip_to((lo, hi), up);
+                assert!(to > lo + 10.0 && to < hi - 10.0, "{to} of {lo} to {hi}");
+            }
+        }
+        // (an ordinary driver's: 40 degrees from the far end)
+        assert_eq!(
+            [regrip_to(RANGE[1], true), regrip_to(RANGE[1], false)],
+            [60.0, 110.0]
+        );
+    }
 }

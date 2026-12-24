@@ -1089,10 +1089,20 @@ impl App {
         if self.foot_bus() == Some(crate::humans::BusId::Player) {
             return true;
         }
-        match (self.player.as_ref(), self.camera.as_ref()) {
+        // (the hand's reach is the walker's, not that of the camera behind them)
+        let walker = self
+            .session
+            .on_foot
+            .as_ref()
+            .filter(|f| self.view == "foot" && f.seen_from_outside())
+            .map(|f| f.pos + glam::DVec3::Z * 1.6);
+        match (
+            self.player.as_ref(),
+            walker.or(self.camera.as_ref().map(|c| c.position)),
+        ) {
             // (every part of an articulated bus: a door button of the rear section is in
             // reach standing by that section, however far the front one is - #715)
-            (Some(p), Some(c)) => {
+            (Some(p), Some(from)) => {
                 let v = &p.vehicle;
                 std::iter::once((v.position, v.heading, v.ty.def.bounding_box))
                     .chain(
@@ -1100,7 +1110,7 @@ impl App {
                             .iter()
                             .map(|t| (t.position, t.heading, t.ty.def.bounding_box)),
                     )
-                    .any(|(at, heading, bb)| part_in_reach(c.position, at, heading, bb))
+                    .any(|(at, heading, bb)| part_in_reach(from, at, heading, bb))
             }
             _ => false,
         }

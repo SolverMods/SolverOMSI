@@ -3602,6 +3602,8 @@ pub fn settings_from_text_on(text: Option<&str>, phone: bool) -> Value {
     v["photo_mode"] = json!("simple");
     // the people as drawn: the content's own, or the Rocketbox avatars (this computer only)
     v["character_models"] = json!("original");
+    // the player's own figure: j, v, map (the map's driver) or auto (whichever is installed)
+    v["player_figure"] = json!("auto");
     v["units"] = json!("metric");
     v["time_format"] = json!("24h");
     // the trees' foliage bends and sways in the weather's wind
@@ -4078,6 +4080,7 @@ pub fn settings_from_text_on(text: Option<&str>, phone: bool) -> Value {
                     _ => "auto",
                 })
             }
+            "player_figure" => v[&k] = json!(player_figure(val)),
             "character_models" => {
                 v[&k] = json!(if val.eq_ignore_ascii_case("improved") {
                     "improved"
@@ -4808,6 +4811,16 @@ fn write_display_settings(text: &mut String, v: &Value) {
     ));
 }
 
+/// The `player_figure` setting's value (the game's `omsi_scene::driver::own`).
+fn player_figure(v: &str) -> &'static str {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "j" => "j",
+        "v" => "v",
+        "map" => "map",
+        _ => "auto",
+    }
+}
+
 /// The `units` setting's value: `metric`, `uk` or `us` (the game's `units` module).
 fn units_setting(v: &str) -> &'static str {
     match v.trim().to_ascii_lowercase().as_str() {
@@ -5506,6 +5519,10 @@ pub fn settings_to_text(v: &Value, old: Option<&str>) -> String {
         } else {
             "original"
         }
+    ));
+    text.push_str(&format!(
+        "player_figure={}\n",
+        player_figure(v.get("player_figure").and_then(|x| x.as_str()).unwrap_or("auto"))
     ));
     text.push_str(&format!(
         "character_models={}\n",

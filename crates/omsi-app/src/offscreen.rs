@@ -7,6 +7,7 @@ use super::*;
 use crate::app_events::steps;
 
 mod checks;
+mod foot_demo;
 mod picture;
 mod record;
 mod report;
@@ -67,6 +68,10 @@ struct Offscreen<'a> {
     lan_audio: Option<omsi_audio::AudioEngine>,
     lan_off: Option<omsi_net::LanSession>,
     remotes_off: lan::LanGame,
+    /// The figure on foot (`J_WALK_TEST`) as the other players are told of it, and theirs as
+    /// they are drawn here.
+    walker_off: Option<omsi_net::Walker>,
+    walkers_off: Vec<(u32, u64)>,
     lan_world_off: crate::lan_world::LanWorld,
     /// the clock of the moment the run has reached (the start, the workshop's wait and the
     /// seconds run; a dedicated server's own), as the window's goes on
@@ -90,6 +95,8 @@ struct Offscreen<'a> {
     real_time: RealTime,
     /// `OMSI_RECORD`: the film being written (see `record`).
     recorder: Option<record::Recorder>,
+    /// `OMSI_FOOT_DEMO`: the player's figure on foot (see `foot_demo`).
+    foot: Option<foot_demo::FootDemo>,
     /// What each stage of the steps took in all (s, see `frame_stages`; logged with
     /// OMSI_PROFILE).
     profile: crate::profile_keys::ProfileTimes,
@@ -154,6 +161,7 @@ impl Offscreen<'_> {
     /// After the steps: the run's reports, the checks asked for, the picture.
     fn finish(mut self) -> Result<()> {
         let args = self.args;
+        self.finish_foot_demo();
         let Self { ref mut camera, ref traffic, .. } = self;
         if let Some(id) = follow_id(args, traffic.as_ref()) {
             match follow_camera(traffic.as_ref(), id) {
@@ -180,6 +188,7 @@ impl Offscreen<'_> {
             return Ok(());
         }
         self.player_report();
+        self.foot_demo_last_camera();
         self.humans_report();
         checks::run_checks(&self.world, self.traffic.as_ref());
         let clock = self.save_run();
@@ -232,7 +241,11 @@ fn pose_player(p: &mut Player, renderer: &Renderer, scene: &mut Scene, args: &Ar
     p.panto_fx.update(0.0, &mut p.vehicle);
     p.finish_window_paints(renderer, scene);
     crate::scene::sync_vehicle_damage(renderer, scene, &mut p.vehicle, &mut p.render);
-    p.sync_driver_hands(renderer, scene, 1.0 / 30.0, settings.driver, args.view == "driver", false, settings.driver_like_omsi);
+    if let Some(d) = p.driver.as_mut() {
+        d.patient = true;
+        d.show_body_in_cab = settings.body_in_cab;
+    }
+    p.sync_driver_hands(renderer, scene, 1.0 / 30.0, settings.driver, args.view == "driver", settings.hands_in_cab, settings.driver_like_omsi);
 }
 
 /// The lights of a picture: the lamps' cones in this weather, the corona pictures, the
@@ -342,7 +355,63 @@ fn triple_extent(settings: &crate::settings::Settings, cam: &Camera, w: u32, h: 
     })
 }
 
+/// The time of the `J_WALK_TEST` run (ms), for a camera that goes round.
+static WALK_TEST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `J_PLACE`: the figure of `J_WALK_TEST` somewhere on the map, seen by the walker's own camera
+/// (`on_foot/placed.rs`), which keeps clear of what is there.
+fn placed() -> &'static std::sync::Mutex<Option<crate::on_foot::Placed>> {
+    static PLACED: std::sync::OnceLock<std::sync::Mutex<Option<crate::on_foot::Placed>>> = std::sync::OnceLock::new();
+    PLACED.get_or_init(|| {
+        let v = j_orbit().unwrap_or_else(|| vec![0.0, -10.0, 3.2]);
+        std::sync::Mutex::new(crate::on_foot::Placed::from_env(crate::on_foot::View {
+            yaw: v[0],
+            pitch: v[1],
+            dist: v[2],
+            turn: v.get(3).copied().unwrap_or(0.0),
+        }))
+    })
+}
+
+/// The numbers of `J_ORBIT`, three at least.
+fn j_orbit() -> Option<Vec<f64>> {
+    let spec = std::env::var("J_ORBIT").ok()?;
+    let v: Vec<f64> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    (v.len() >= 3).then_some(v)
+}
+
+/// `J_ORBIT=yaw,pitch,distance[,degrees a second[,fov]]`: the camera as the walker's is in the
+/// window (`on_foot/orbit.rs`), round the figure of `J_WALK_TEST`; the yaw against the bus's.
+fn orbit_camera(player: &Player, camera: &mut Camera, seen: Option<(DVec3, f32, f32)>) -> bool {
+    if let Some((at, yaw, pitch)) = seen {
+        (camera.position, camera.yaw, camera.pitch) = (at, yaw, pitch);
+        camera.fov_deg = j_orbit().and_then(|v| v.get(4).copied()).unwrap_or(60.0) as f32;
+        return true;
+    }
+    let Some(v) = j_orbit() else { return false };
+    let Some(feet) = omsi_sim::human::drone::player().feet else { return false };
+    let t = WALK_TEST_MS.load(std::sync::atomic::Ordering::Relaxed) as f64 * 0.001;
+    let yaw = player.vehicle.heading + v[0] + v.get(3).copied().unwrap_or(0.0) * t;
+    let (y, p) = (yaw.to_radians(), v[1].to_radians());
+    camera.position = feet + DVec3::new(0.0, 0.0, 1.6) - DVec3::new(y.sin() * p.cos(), y.cos() * p.cos(), p.sin()) * v[2];
+    (camera.yaw, camera.pitch) = (yaw as f32, v[1] as f32);
+    if let Some(f) = v.get(4) {
+        camera.fov_deg = *f as f32;
+    }
+    true
+}
+
 fn vehicle_camera(player: &Player, camera: &mut Camera) {
+    let seen = placed().lock().unwrap().as_ref().and_then(|p| p.seen_from());
+    vehicle_camera_seen(player, camera, seen);
+}
+
+/// The same with the camera of `J_PLACE` (`seen_from`) already at hand: for who holds `placed`,
+/// which is not to be locked twice.
+fn vehicle_camera_seen(player: &Player, camera: &mut Camera, seen: Option<(DVec3, f32, f32)>) {
+    if orbit_camera(player, camera, seen) {
+        return;
+    }
     let Some(spec) = omsi_cfg::flags::OMSI_CAM_VEHICLE.var() else { return };
     let v: Vec<f32> = spec
         .split(',')

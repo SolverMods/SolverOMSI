@@ -118,13 +118,27 @@ struct EnhancedOut {
 var<private> rt_gbuf: vec4<f32>;
 var<private> rt_aux: vec4<f32>;
 
+// A figure's own lamps (MaterialExtra::shine): 1 where the texture shines. The night's metering
+// lifts the picture by about two stops; they are drawn that much darker, and the tone mapping,
+// which leaves them out of the metering, undoes it (post.wgsl `graded`; a picture without a
+// screen mask - a mirror's - shows them about right as they are).
+var<private> own_shine: f32;
+const OWN_LAMP_EV: f32 = 2.0;
+fn own_lamp_night() -> f32 {
+    return smoothstep(2.0, 8.0, log2(max(enh.exposure.x, 1e-6)));
+}
+
 fn enhanced_surface(in: FsIn) -> EnhancedOut {
+    own_shine = 0.0;
     rt_gbuf = vec4<f32>(0.0);
     rt_aux = vec4<f32>(0.0);
     var puddle_weight = vec2<f32>(0.0);
     var night_glow = 0.0;
     let c = shade_enhanced(in, &puddle_weight, &night_glow, false, camera.cam_pos.xyz);
-    let screen = material.flags.x > 0.5;
+    // (a figure's own lamps get their halo as the dots of an LED panel do: held where they keep
+    // their colour, they have none of their own)
+    let shines = own_shine > 0.5;
+    let screen = material.flags.x > 0.5 || shines;
     // an LED panel's dots stay in the glow's source (`post.wgsl`), the other screens'
     // letters stay out of it
     let led = select(0.0, 1.0, material.emissive.w < -1.5);
@@ -143,12 +157,15 @@ fn enhanced_surface(in: FsIn) -> EnhancedOut {
     // share is divided by it to land as MIST_MASK x the share over what lies behind;
     // a misted pane's coverage is at least half its share, see `shade_enhanced`)
     let mist = select(0.0, glass_fog * MIST_MASK / max(coverage, 1e-3), glass_fog > 0.001);
-    let screen_code = select(0.25, 1.0, led > 0.5);
+    // (such a lamp's r is 0.55 to 0.85 of g, the less the stronger its halo, by the root of that
+    // and next to nothing by day: no display's r is less than its g; see post.wgsl `own_lamp`)
+    let halo = sqrt(clamp((-material.glow.w - 1.0) * mix(0.03, 1.0, own_lamp_night()), 0.0, 1.0));
+    let screen_code = select(0.25, 1.0, led > 0.5 || shines);
     // A night map's glow rides in the mask's g: 0.50..0.89 survives an Rgba8Unorm target and
     // is free (other screens carry g 0.25 or 1, LEDs 1, puddles at most 0.49). The offset keeps
     // the brightness for post.wgsl to read back; zero leaves the other mask codes untouched.
     let night_mark = select(0.0, 0.5 + night_glow * 0.39, enh.led.w > 0.001 && night_glow > 0.001);
-    out.mask = vec4<f32>(select(min(mist, 0.49), 1.0, screen), select(max(max(led, puddle_weight.y * 0.49), night_mark), screen_code, screen), puddle_weight.x, coverage);
+    out.mask = vec4<f32>(select(min(mist, 0.49), select(1.0, 0.85 - 0.3 * halo, shines), screen), select(max(max(led, puddle_weight.y * 0.49), night_mark), screen_code, screen), puddle_weight.x, coverage);
     //RT out.gbuf = rt_gbuf;
     //RT out.aux = rt_aux;
     return out;

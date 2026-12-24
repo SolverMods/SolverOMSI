@@ -278,11 +278,16 @@ impl ObjectType {
 
     /// The type's solid shape when it stops the outside camera.
     pub fn camera_shape(&self) -> Option<&crate::camera_arm::BlockerShape> {
+        self.solid_shape().filter(|s| s.blocks)
+    }
+
+    /// The type's solid shape when it stops the outside camera or a walker's.
+    pub fn solid_shape(&self) -> Option<&crate::camera_arm::BlockerShape> {
         Some(
             self.camera
                 .get_or_init(|| crate::camera_arm::classify(self)),
         )
-        .filter(|s| s.blocks)
+        .filter(|s| s.blocks || s.near)
     }
 
     /// (definition, pivot) per loaded mesh, for the scenery script runtime.

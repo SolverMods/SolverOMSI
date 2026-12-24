@@ -57,3 +57,16 @@ fn info_carries_what_the_bus_is_and_its_height_and_an_older_info_has_neither() {
     kept.set_state(pose(2.0));
     assert_eq!(kept.content, fp);
 }
+
+/// The figures the players choose from arrive as they were sent, with a bus and without one.
+#[test]
+fn a_chosen_figure_arrives_with_a_bus_and_without() {
+    for figure in ["Humans/J_MurderDrones/J_MurderDrones.hum", "Humans/Drone/drone_driver.hum"] {
+        for bus in ["Vehicles/MAN_SD200/MAN_SD85.bus", ""] {
+            let p = Pose { id: 2, figure: figure.into(), bus: bus.into(), ..Default::default() };
+            let text = p.encode_info();
+            let q = Pose::decode_info(&text.split('|').collect::<Vec<_>>()).expect(&text);
+            assert_eq!((q.figure.as_str(), q.bus.as_str()), (figure, bus), "{text}");
+        }
+    }
+}

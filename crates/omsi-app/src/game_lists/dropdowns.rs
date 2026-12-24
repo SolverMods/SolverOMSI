@@ -260,6 +260,12 @@ pub(crate) fn dropdown_apply(app: &mut App, action: &str) {
                         5.0,
                     ));
                 }
+                if key == "player_figure" && !crate::driver::own::here(&app.args.root, value) {
+                    app.service_msg = Some((
+                        omsi_ui::tr("The files of this character are not in the game's Humans folder").into_owned(),
+                        6.0,
+                    ));
+                }
                 if key == "mirror_hud" && app.settings.mirror_hud != before {
                     if let Some(p) = app.player.as_ref() {
                         app.gfx.mirror_hud.apply_setting(p, app.settings.mirror_hud);
@@ -790,6 +796,11 @@ pub(super) fn sync_live(app: &mut App) {
         n.arrows = s.nav_dynamic_arrows;
         n.light = s.is_light_theme();
     }
+    // (the figure at the wheel and on foot, at once)
+    if crate::driver::own::choose(&s.player_figure) {
+        app.change_player_figure();
+    }
+    let s = &app.settings;
     let map = app.world.as_deref().map(|w| &w.global);
     if let Some(h) = app.session.humans.as_mut() {
         h.apply_settings(
