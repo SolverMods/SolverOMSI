@@ -1,0 +1,120 @@
+# Checks on a pull request's files, beside the builds of release.yml:
+# * the interface translations: changed `locales/app.yml` / `app.<language>.yml` must load, keep the placeholders
+#   of the texts it translates and keep every text the code uses (.github/scripts/check_locales.py;
+#   changed existing translations and unused new keys are shown as warnings);
+# * no file of a megabyte or more, added or changed, the Apple string catalog aside (see
+#   CONTRIBUTING.md: large data, screenshots and example content stay out of the repository).
+name: PR checks
+
+on:
+  pull_request:
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    # (drive-check alone takes about 16 minutes with its five Drive layouts)
+    timeout-minutes: 25
+    env:
+      LOCALES: crates/omsi-app/locales
+      MAX_BYTES: 1000000
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      # HEAD is the PR merged into today's main, base.sha can be days older and would count main's own growth.
+      - name: Base commit
+        run: echo "BASE=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+
+      - name: No large files
+        run: |
+          status=0
+          while IFS= read -r f; do
+            [ "$f" = apple/Resources/Localizable.xcstrings ] && continue
+            size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+            if [ "$size" -ge "$MAX_BYTES" ]; then
+              echo "::error file=$f::$f is $((size / 1024)) KB. Files of a megabyte or more do not go into the repository (see CONTRIBUTING.md): link screenshots and videos in the pull request, and keep test data small."
+              status=1
+            fi
+          done < <(git diff --name-only --diff-filter=AM "$BASE" HEAD)
+          exit $status
+
+      - name: Only the supported renderer is integrated
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-wgpu-only.py
+
+      - name: Translations
+        if: ${{ !cancelled() }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- "$LOCALES"; then
+            echo "$LOCALES is not changed."
+            exit 0
+          fi
+          pip install --quiet pyyaml
+          # the base's app.yml and app.<language>.yml (or its one app.yml with every language)
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "$BASE" "$LOCALES" | tar -x -C "$RUNNER_TEMP/base" 2>/dev/null || :
+          python3 .github/scripts/check_locales.py "$RUNNER_TEMP/base/$LOCALES" "$LOCALES"
+
+      # No Rust file and no function may grow past its recorded size (+5 %), and new ones stay
+      # under 1500 / 300 lines: scripts/size-budget.sh, baseline in scripts/size-budget.txt.
+      # Only what the PR grows fails; an overrun main already has is a warning.
+      - name: File and function sizes
+        if: ${{ !cancelled() }}
+        run: bash scripts/size-budget.sh --base "$BASE"
+
+      # The changed Rust files should be properly formatted
+      - name: Formatting
+        if: ${{ !cancelled() }}
+        run: bash scripts/format-check.sh
+
+      # Which crate may depend on which (nothing on omsi-app, the simulation on no renderer,
+      # ...) and no change growing the app crate much: scripts/arch-guard.sh, rules in scripts/arch-rules.txt.
+      - name: Crate layers
+        if: ${{ !cancelled() }}
+        run: bash scripts/arch-guard.sh
+
+      # The guard's growth limit itself, when the guard changes: scripts/arch-guard-test.sh.
+      - name: Crate layers guard tests
+        if: ${{ !cancelled() }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- scripts/arch-guard.sh scripts/arch-guard-test.sh; then
+            echo "The arch guard is not changed."
+            exit 0
+          fi
+          bash scripts/arch-guard-test.sh
+
+      - name: Drive page layouts
+        if: ${{ !cancelled() }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- launcher/ui launcher/tests .github/workflows/pr_checks.yml; then
+            echo "The launcher's page is not changed."
+            exit 0
+          fi
+          if node -e "process.exit(typeof WebSocket === 'function' ? 0 : 1)"; then
+            node launcher/tests/drive-check.mjs
+          else
+            node --experimental-websocket launcher/tests/drive-check.mjs
+          fi
+
+      - name: AI Lists state
+        if: ${{ !cancelled() }}
+        run: node launcher/tests/ai-lists-check.mjs
+
+      - name: Graphics profile sharing
+        if: ${{ !cancelled() }}
+        run: node --experimental-websocket launcher/tests/graphics-profile-transfer-check.mjs
+
+      - name: Launcher settings startup
+        if: ${{ !cancelled() }}
+        run: node --experimental-vm-modules --test launcher/tests/*.test.mjs
