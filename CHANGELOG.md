@@ -63,11 +63,6 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
 
 ### Fixes
 
-- **The other players' buses come through the host's tunnel again**: a game that joined by code and
-  could not reach the host's TCP port took every host's tunnel for a dead one, because it asked for
-  the host's status at the wrong address (`…/tcp/status`). It said *Host's mods could not be
-  downloaded* and drew a stand-in for the host's bus. It asks at the right address now, and a host
-  answers at the old one too, so games up to 0.3.62 get its mods as well.
 - **Online sessions no longer depend on Cloudflare's free quick tunnels alone**: when the address of
   a host's quick tunnel does not answer, as for everybody on 15 December 2026, the game opens a
   backup tunnel at `https://p-….openomsi.net` and gives that one to the joining players.
@@ -96,6 +91,24 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
   steering wheel at full strength while it was turned, and with the steering centred every bus's
   front bumps came through at 0.55. With the realistic model's developer flag, a rear wheel's
   kerb hit no longer kicks the steering wheel either.
+
+## 0.3.63 - 2026-12-24
+
+SolverOMSI's first release, made from openOMSI 0.3.62.
+
+### New and improved
+
+- **SolverOMSI updates itself**: the launcher offers SolverOMSI's new releases and installs them,
+  checked against SolverOMSI's own signing key. 0.3.62 still holds openOMSI's key and cannot
+  install this release: put 0.3.63 over it by hand once, the next ones come by themselves.
+
+### Fixes
+
+- **The other players' buses come through the host's tunnel again**: a game that joined by code and
+  could not reach the host's TCP port took every host's tunnel for a dead one, because it asked for
+  the host's status at the wrong address (`…/tcp/status`). It said *Host's mods could not be
+  downloaded* and drew a stand-in for the host's bus. It asks at the right address now, and a host
+  answers at the old one too, so games up to 0.3.62 get its mods as well.
 
 ## 0.3.60
 

@@ -21,9 +21,10 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
-/// The project's update signing key (Ed25519, public). Its private half is the release
-/// workflow's secret `OPENOMSI_UPDATE_SIGNING_KEY`; see docs/VERSIONING.md, Signed updates.
-pub const UPDATE_KEY: &str = "78a16bf9041eb6d34c3a99f0ef048aa77df822c09c480c457380a8c1ee177e04";
+/// SolverOMSI's update signing key (Ed25519, public), its own since 0.3.63: builds before it hold
+/// openOMSI's and refuse SolverOMSI's releases. Its private half is kept by the maintainer, never
+/// in the repository; see docs/VERSIONING.md, Signed updates.
+pub const UPDATE_KEY: &str = "27f7bee04218d770f65461b68a2003170b2eef78a6b23783e92c6d3e77f1b13b";
 
 /// The manifest's file name in a release.
 pub fn manifest_name(version: &str) -> String {

@@ -161,6 +161,11 @@ manifest is then fetched from github.com by its name. Going back to an older sta
 (when the installed one is listed as broken) may take a release made before the manifests; it
 still needs GitHub's SHA-256.
 
+SolverOMSI's releases are signed with its own key since 0.3.63 and made by hand (the workflows are
+switched off, see `.github/workflows-openomsi`): `make-manifest.py` over the folder of the release
+files, `openssl pkeyutl -sign -rawin` with the maintainer's private key, and all of it uploaded to
+one GitHub release `v<version>`.
+
 To make a new key pair (replacing the key means a release with the new public key first,
 signed with the old one):
 
