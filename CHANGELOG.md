@@ -92,7 +92,7 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
   front bumps came through at 0.55. With the realistic model's developer flag, a rear wheel's
   kerb hit no longer kicks the steering wheel either.
 
-## 0.3.63 - 2026-12-24
+## 0.3.63 - 2026-12-25
 
 SolverOMSI's first release, made from openOMSI 0.3.62.
 
@@ -109,6 +109,10 @@ SolverOMSI's first release, made from openOMSI 0.3.62.
   the host's status at the wrong address (`…/tcp/status`). It said *Host's mods could not be
   downloaded* and drew a stand-in for the host's bus. It asks at the right address now, and a host
   answers at the old one too, so games up to 0.3.62 get its mods as well.
+- **A bus that differs from the copy here no longer costs seconds of work again and again**: in a
+  session whose host does not answer for its files, the game went over all files of its own copy
+  (about 2000 for an articulated bus) on every retry. It does so once now, and the box standing in
+  for such a bus is not made again each time.
 
 ## 0.3.60
 
