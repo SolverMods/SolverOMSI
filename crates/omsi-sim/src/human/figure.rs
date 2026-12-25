@@ -115,6 +115,8 @@ pub struct FigureRig {
     /// The syringe at the tail's end and the bone it hangs on.
     pub tip: Vec3,
     pub tip_slot: usize,
+    /// Whether anything shines there (a tail of another kind, a cat's, gives no light).
+    pub tip_lit: bool,
 }
 
 impl FigureRig {
@@ -163,6 +165,7 @@ impl FigureRig {
             head,
             tip: mid(boxes[2], tail.map_or(head, |t| t.joints[t.joints.len() - 1])),
             tip_slot,
+            tip_lit: boxes[2].0.x <= boxes[2].1.x,
         })
     }
 }
@@ -1808,7 +1811,13 @@ impl Figure {
         out[12] = v(head.transform_point3(rig.lamps), 1.9 * lamps * power.max(0.5) * (1.0 + 0.6 * self.flash));
         let excited = self.mood.sting.max(0.4 * self.mood.wag);
         let beat = 1.0 + (0.06 + 0.14 * excited) * self.pulse.sin();
-        out[13] = v(bones[rig.tip_slot].transform_point3(rig.tip), 2.2 * beat * (1.0 + 0.35 * excited));
+        // (a tail that does not shine: far off, or the shader took a lamp near its end for the
+        // syringe and put it out)
+        out[13] = if rig.tip_lit {
+            v(bones[rig.tip_slot].transform_point3(rig.tip), 2.2 * beat * (1.0 + 0.35 * excited))
+        } else {
+            [0.0, 0.0, -100.0, 0.0]
+        };
         let jaw = self.mouth[Channel::JawOpen as usize].max(self.mouth[Channel::Funnel as usize]);
         out[14] = v(hq * Vec3::Z, jaw);
         out[15] = v(head.transform_point3(rig.head), 0.0);
@@ -2007,6 +2016,7 @@ mod tests {
             head: Vec3::new(0.0, 0.0, 1.4),
             tip: Vec3::new(0.0, -1.4, 0.9),
             tip_slot: TAIL0 + 20,
+            tip_lit: true,
         }
     }
 

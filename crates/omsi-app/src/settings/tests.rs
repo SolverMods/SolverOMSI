@@ -623,7 +623,7 @@ fn character_models_setting_round_trip() {
 #[test]
 fn player_figure_setting_round_trip() {
     assert_eq!(Settings::default().player_figure, "auto");
-    for w in ["j", "v", "map", "auto"] {
+    for w in ["j", "jcat", "v", "map", "auto"] {
         let s = Settings::from_text(&format!("player_figure={w}\n"));
         assert_eq!((s.player_figure.as_str(), Settings::from_text(&s.to_text()).player_figure.as_str()), (w, w));
         let mut page = omsi_launcher_lib::settings_from_text(Some("player_figure=map\n"));

@@ -252,17 +252,17 @@ fn the_players_figure_is_picked_in_the_menu() {
     let choices = dropdown_for(&app, at, "sel player_figure").expect("a list drops down");
     assert_eq!(
         choices.items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>(),
-        ["pick player_figure auto", "pick player_figure j", "pick player_figure v", "pick player_figure map"]
+        ["pick player_figure auto", "pick player_figure j", "pick player_figure jcat", "pick player_figure v", "pick player_figure map"]
     );
     assert_eq!(choices.current, Some(0));
-    for word in ["v", "j", "map", "auto"] {
+    for word in ["v", "j", "jcat", "map", "auto"] {
         app.service_msg = None;
         dropdown_apply(&mut app, &format!("pick player_figure {word}"));
         assert_eq!(app.settings.player_figure, word);
         assert_eq!(omsi_launcher_lib::get_settings().unwrap()["player_figure"], word);
         assert!(!crate::driver::own::choose(word), "{word} is the game's choice already");
         // (no content folder here has either)
-        assert_eq!(app.service_msg.is_some(), word.len() == 1, "{word}");
+        assert_eq!(app.service_msg.is_some(), !matches!(word, "map" | "auto"), "{word}");
         // it is nothing to confirm, as a graphics setting is
         assert!(app.menus.graphics_before.is_none());
     }

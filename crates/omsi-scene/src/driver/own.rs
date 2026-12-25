@@ -19,8 +19,10 @@ pub struct OwnFigure {
     pub file: &'static str,
 }
 
-pub const FIGURES: [OwnFigure; 2] = [
+pub const FIGURES: [OwnFigure; 3] = [
     OwnFigure { key: "j", name: "J (Murder Drones)", file: "Humans/J_MurderDrones/J_MurderDrones.hum" },
+    // (the same J in other clothes: a jacket with a fur collar, glasses, cat's ears and tail)
+    OwnFigure { key: "jcat", name: "J (Murder Drones), cat outfit", file: "Humans/J_MurderDrones_Cat/J_MurderDrones_Cat.hum" },
     OwnFigure { key: "v", name: "V (Murder Drones)", file: "Humans/Drone/drone_driver.hum" },
 ];
 
@@ -199,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_setting_names_a_figure_the_map_or_neither() {
-        assert_eq!(["j", " V ", "MAP", "auto", "", "n"].map(word), ["j", "v", MAP, AUTO, AUTO, AUTO]);
+        assert_eq!(["j", " V ", "JCat", "MAP", "auto", "", "n"].map(word), ["j", "v", "jcat", MAP, AUTO, AUTO, AUTO]);
     }
 
     #[test]
@@ -207,6 +209,8 @@ mod tests {
         for p in ["D:\\openOMSI\\Humans\\J_MurderDrones\\J_MurderDrones.hum", "/games/x/humans/j_murderdrones/J_MURDERDRONES.HUM", "Humans/J_MurderDrones/J_MurderDrones.hum"] {
             assert_eq!(shared_name(Path::new(p)), Some("Humans/J_MurderDrones/J_MurderDrones.hum"), "{p}");
         }
+        let cat = "Humans/J_MurderDrones_Cat/J_MurderDrones_Cat.hum";
+        assert_eq!(shared_name(Path::new(&format!("C:/g/{cat}"))), Some(cat));
         assert_eq!(shared_name(Path::new("C:/g/Humans/Drone/drone_driver.hum")), Some("Humans/Drone/drone_driver.hum"));
         for p in ["C:/g/NoHumans/Drone/drone_driver.hum", "Humans/People/man01.hum", "drone_driver.hum"] {
             assert_eq!(shared_name(Path::new(p)), None, "{p}");

@@ -4815,6 +4815,7 @@ fn write_display_settings(text: &mut String, v: &Value) {
 fn player_figure(v: &str) -> &'static str {
     match v.trim().to_ascii_lowercase().as_str() {
         "j" => "j",
+        "jcat" => "jcat",
         "v" => "v",
         "map" => "map",
         _ => "auto",
