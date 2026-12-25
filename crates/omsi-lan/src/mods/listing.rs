@@ -101,6 +101,15 @@ impl Listing {
     /// The list the player's choice wants now, with its `slot`, waited for while it is made:
     /// none when the session stopped meanwhile (`Err(false)`) or it took too long (`Err(true)`).
     pub(super) fn wait(self: &Arc<Self>, stopped: &AtomicBool) -> Result<(usize, Listed), bool> {
+        self.wait_for(stopped, WAIT)
+    }
+
+    /// `wait`, for `patience` at most.
+    pub(super) fn wait_for(
+        self: &Arc<Self>,
+        stopped: &AtomicBool,
+        patience: Duration,
+    ) -> Result<(usize, Listed), bool> {
         let t0 = Instant::now();
         loop {
             if stopped.load(Ordering::Acquire) {
@@ -109,7 +118,7 @@ impl Listing {
             if let Some(l) = self.current() {
                 return Ok(l);
             }
-            if t0.elapsed() > WAIT {
+            if t0.elapsed() > patience {
                 return Err(true);
             }
             std::thread::sleep(Duration::from_millis(100));

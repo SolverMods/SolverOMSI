@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 
 /// The protocol a game speaks now.
 pub(crate) const MAGIC: &str = "OMSIMODS/3";
+/// A fourth word of the greeting: this connection asks for buses by their content (and what else
+/// needs no list of the host's files), so the host greets it before that list is made. A host up
+/// to 0.3.62 knows three words only and answers `NOT_THIS_SESSION`: greeted again without it.
+pub(crate) const NO_LIST: &str = "nolist";
+pub(crate) const NOT_THIS_SESSION: &str = "not this session";
 /// The unencrypted protocol of the games before it.
 pub(crate) const OLD_MAGIC: &str = "OMSIMODS/1";
 const OLD_MAGIC_2: &str = "OMSIMODS/2";

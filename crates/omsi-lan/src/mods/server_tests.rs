@@ -147,3 +147,87 @@ fn selected_bus_request_is_rejected_without_an_authorized_fleet() {
     drop(client);
     drop(server);
 }
+
+/// A host whose list of files takes `making`, its connections served by `handle`; `old` is how
+/// many of the first ones a host up to 0.3.62 answers (it knows a greeting of three words only).
+fn busy_host(making: Duration, old: usize) -> (SocketAddr, u64) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let key = Arc::new(omsi_net::hostkey::HostKey::generate().unwrap());
+    let session = key.session();
+    let list = listing::Listing::new(false, move |_| {
+        std::thread::sleep(making);
+        let map = "maps/Test/global.cfg".to_string();
+        (
+            Manifest {
+                map,
+                ..Default::default()
+            },
+            Vec::new(),
+        )
+    });
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            let (list, key) = (list.clone(), key.clone());
+            std::thread::spawn(move || {
+                if n < old {
+                    let mut line = String::new();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    assert_eq!(line.split_whitespace().count(), 4);
+                    (&stream).write_all(b"ERR not this session\n").unwrap();
+                    return;
+                }
+                let fleet = Mutex::new(HashMap::new());
+                let _ = handle(
+                    stream,
+                    &key,
+                    &list,
+                    &Default::default(),
+                    &fleet,
+                    Path::new("."),
+                );
+            });
+        }
+    });
+    (address, session)
+}
+
+fn answer(conn: &mut Connection, request: &str) -> Result<Option<u64>, String> {
+    writeln!(conn.1, "{request}").unwrap();
+    conn.1.flush().unwrap();
+    read_reply(&mut conn.2)
+}
+
+/// Who asks for a bus is answered while the host still makes the list of its files.
+#[test]
+fn a_bus_is_asked_for_while_the_host_makes_its_list() {
+    let (host, session) = busy_host(Duration::from_secs(60), 0);
+    let t0 = Instant::now();
+    let mut conn = open_without_list(host, session, Duration::from_secs(5)).unwrap();
+    let said = answer(&mut conn, "PIECE nothex 1").unwrap_err();
+    assert!(said.contains(failure::says::NO_SUCH_FILE), "{said}");
+    assert!(answer(&mut conn, "GET 0").is_err());
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+}
+
+/// A game up to 0.3.62 that came through the gateway is greeted before the gateway closes its
+/// silent stream, asks for its bus, and still gets the list once it is made.
+#[test]
+fn an_older_game_through_the_gateway_is_greeted_before_the_list_is_made() {
+    let (host, session) = busy_host(Duration::from_secs(3), 0);
+    let t0 = Instant::now();
+    let mut conn = open_waiting(host, session, Duration::from_secs(10)).unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(2500), "{:?}", t0.elapsed());
+    assert!(answer(&mut conn, "PIECE nothex 1").is_err());
+    let list = request_mod_manifest(&mut conn, "LIST").unwrap();
+    assert_eq!(list.map, "maps/Test/global.cfg");
+}
+
+/// A host up to 0.3.62 does not know the word for a bus: it is greeted as before.
+#[test]
+fn an_older_host_is_greeted_without_the_new_word() {
+    let (host, session) = busy_host(Duration::ZERO, 1);
+    let mut conn = open_without_list(host, session, Duration::from_secs(5)).unwrap();
+    let list = request_mod_manifest(&mut conn, "LIST").unwrap();
+    assert_eq!(list.map, "maps/Test/global.cfg");
+}

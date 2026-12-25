@@ -112,6 +112,10 @@ SolverOMSI's first release, made from openOMSI 0.3.62.
   the host's status at the wrong address (`…/tcp/status`). It said *Host's mods could not be
   downloaded* and drew a stand-in for the host's bus. It asks at the right address now, and a host
   answers at the old one too, so games up to 0.3.62 get its mods as well.
+- **The host's bus no longer waits for the list of the host's mods**: a host answered nobody before
+  it had gone over all files of its session (eleven minutes for 95 000 files), and a tunnel closes
+  a silent connection after two. A joining game now gets the buses the players drive at once. A
+  game up to 0.3.62 that came through the tunnel gets them after a minute and a half.
 - **A bus that differs from the copy here no longer costs seconds of work again and again**: in a
   session whose host does not answer for its files, the game went over all files of its own copy
   (about 2000 for an articulated bus) on every retry. It does so once now, and the box standing in

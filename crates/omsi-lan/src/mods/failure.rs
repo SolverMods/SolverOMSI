@@ -157,18 +157,18 @@ impl From<&str> for Failure {
     }
 }
 
-/// A connection to the host's mods, greeted (`open_waiting`), its failure as a kind.
+/// A connection to the host's mods for a bus, greeted (`open_without_list`), its failure as a kind.
 pub(super) fn connect(
     host: SocketAddr,
     session: u64,
     wait: Duration,
 ) -> Result<super::Connection, Failure> {
-    super::open_waiting(host, session, wait).map_err(Failure::from)
+    super::open_without_list(host, session, wait).map_err(Failure::from)
 }
 
-/// A connection to the host's mods with the usual wait (`open`), its failure as a kind.
+/// `connect` with the usual wait (as `open`'s).
 pub(super) fn open(host: SocketAddr, session: u64) -> Result<super::Connection, Failure> {
-    super::open(host, session).map_err(Failure::from)
+    connect(host, session, Duration::from_secs(25))
 }
 
 /// The host's answer to a request (`read_reply`: `OK [n]`), its failure as a kind.

@@ -694,6 +694,11 @@ const MAX_CONNECTIONS: usize = 160;
 /// What an attempt that broke off on the way says (the system's own words follow, in the
 /// player's language): asked again in a moment, never given up.
 pub(crate) const CONNECTION_LOST: &str = "connection lost";
+/// How long a connection that came through the web gateway (a tunnel) waits for the host's list
+/// before it is greeted without one: the gateway and the joining game's end of it close a stream
+/// that is silent for two minutes. A game up to 0.3.62 does not say whether it wants the list or
+/// a bus (`channel::NO_LIST`), and got neither.
+const GATEWAY_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 90 });
 /// The longest request line (they are a few words).
 const MAX_LINE: u64 = 4096;
 const MAX_REPLY: u64 = 4096;
@@ -736,18 +741,36 @@ fn handle(
         writeln!(out, "{}", channel::OLD_PEER)?;
         return Ok(());
     }
-    if hello.len() != 3
+    let no_list = hello.len() == 4 && hello[3] == channel::NO_LIST;
+    if !(hello.len() == 3 || no_list)
         || hello[0] != channel::MAGIC
         || u64::from_str_radix(hello[1], 16).ok() != Some(session)
     {
-        out.write_all(b"ERR not this session\n")?;
+        writeln!(out, "ERR {}", channel::NOT_THIS_SESSION)?;
         return Ok(());
     }
     // the list may still be being made (hashing a big map takes a while); `share_my_bus`
-    // turned off later withdraws the host's bus from it (`listing`)
-    let Some((mut slot, mut data)) = listing.wait_or_say(stopped, &mut out)? else {
-        return Ok(());
+    // turned off later withdraws the host's bus from it (`listing`). Who asks for a bus by its
+    // content does not wait for it: with a list of 95 000 files nobody got the host's bus for the
+    // first eleven minutes of a session
+    let through_gateway = out.peer_addr().is_ok_and(|p| p.ip().is_loopback());
+    let listed = if no_list {
+        listing.current()
+    } else if through_gateway {
+        match listing.wait_for(stopped, GATEWAY_PATIENCE) {
+            Ok(l) => Some(l),
+            Err(true) => None,
+            Err(false) => return Ok(()),
+        }
+    } else {
+        match listing.wait_or_say(stopped, &mut out)? {
+            Some(l) => Some(l),
+            None => return Ok(()),
+        }
     };
+    let mut has_list = listed.is_some();
+    let (mut slot, mut data) =
+        listed.unwrap_or_else(|| (listing.slot(), Arc::new((Manifest::default(), Vec::new()))));
     let keys = channel::Handshake::new()?;
     writeln!(
         out,
@@ -778,6 +801,7 @@ fn handle(
                     return Ok(());
                 };
                 (slot, data) = now_listed;
+                has_list = true;
                 active = data.clone();
                 let body = serde_json::to_vec(&active.0).unwrap_or_default();
                 writeln!(out, "OK {}", body.len())?;
@@ -790,6 +814,14 @@ fn handle(
                     writeln!(out, "ERR invalid selected bus or paint")?;
                     continue;
                 };
+                // (the package has the map's files too: greeted without the list, wait for it)
+                if !has_list {
+                    let Some(now_listed) = listing.wait_or_say(stopped, &mut out)? else {
+                        return Ok(());
+                    };
+                    (slot, data) = now_listed;
+                    has_list = true;
+                }
                 let key = server_fleet::cache_key(false, &bus, &paint);
                 let selected = server_fleet::cached(fleet_cache, key, || {
                     server_fleet::package(root, &data, &bus, &paint)
@@ -1202,9 +1234,32 @@ fn open(host: SocketAddr, session: u64) -> Result<Connection, String> {
     open_waiting(host, session, Duration::from_secs(25))
 }
 
+/// `open_waiting` for what needs no list of the host's files (`channel::NO_LIST`): greeted at
+/// once, also while the host still makes that list. A host that does not know the word is
+/// greeted again as before.
+fn open_without_list(
+    host: SocketAddr,
+    session: u64,
+    wait: Duration,
+) -> Result<Connection, String> {
+    match greet(host, session, wait, true) {
+        Err(e) if e.contains(channel::NOT_THIS_SESSION) => greet(host, session, wait, false),
+        r => r,
+    }
+}
+
 /// A connection to the host's mods, greeted, whose answers are waited for up to `wait` (on
 /// the handle that reads: a copy of the socket set later did not change it on Windows).
 fn open_waiting(host: SocketAddr, session: u64, wait: Duration) -> Result<Connection, String> {
+    greet(host, session, wait, false)
+}
+
+fn greet(
+    host: SocketAddr,
+    session: u64,
+    wait: Duration,
+    no_list: bool,
+) -> Result<Connection, String> {
     let stream = TcpStream::connect_timeout(&host, Duration::from_secs(6))
         .map_err(|e| format!("cannot reach the host's mods on TCP {host}: {e}"))?;
     // the host greets once its list is made, which takes a while on a big map (it waits
@@ -1218,10 +1273,15 @@ fn open_waiting(host: SocketAddr, session: u64, wait: Duration) -> Result<Connec
     let keys = channel::Handshake::new().map_err(|e| e.to_string())?;
     writeln!(
         out,
-        "{} {} {}",
+        "{} {} {}{}",
         channel::MAGIC,
         omsi_net::session_hex(session),
-        keys.public_hex()
+        keys.public_hex(),
+        if no_list {
+            format!(" {}", channel::NO_LIST)
+        } else {
+            String::new()
+        }
     )
     .map_err(|e| e.to_string())?;
     let mut line = String::new();
@@ -1236,7 +1296,7 @@ fn open_waiting(host: SocketAddr, session: u64, wait: Duration) -> Result<Connec
     let Some(host_key) = t.strip_prefix("OK ") else {
         let said = t.strip_prefix("ERR").unwrap_or(t).trim();
         // (what a host of the unencrypted protocol says to every greeting of this one)
-        if said == "not this session" {
+        if said == channel::NOT_THIS_SESSION {
             return Err("the host says: not this session (or the host's openOMSI is older and sends its mods unencrypted: both need the same version)".into());
         }
         return Err(format!("the host says: {said}"));
