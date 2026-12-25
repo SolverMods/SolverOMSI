@@ -101,6 +101,9 @@ SolverOMSI's first release, made from openOMSI 0.3.62.
 - **SolverOMSI updates itself**: the launcher offers SolverOMSI's new releases and installs them,
   checked against SolverOMSI's own signing key. 0.3.62 still holds openOMSI's key and cannot
   install this release: put 0.3.63 over it by hand once, the next ones come by themselves.
+- **A second outfit for J**: Esc → Options → Gameplay → Character → *J (Murder Drones), cat outfit*, a
+  jacket with a fur collar, amber glasses, cat's ears and tail. The model is not part of the
+  release; without it the game shows the map's usual driver.
 
 ### Fixes
 
