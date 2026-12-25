@@ -18,7 +18,7 @@ fn main() {
     let said: Vec<Option<f32>> = a.get(6).map_or(Vec::new(), |f| {
         std::fs::read_to_string(f).expect("the loudness").lines().map(|l| l.trim().parse().ok()).collect()
     });
-    let rig = FigureRig { eyes: Vec3::new(0.0, 0.15, 1.41), lamps: Vec3::new(0.0, 0.0, 1.6), head: Vec3::new(0.0, 0.0, 1.4), tip: Vec3::ZERO, tip_slot: 0 };
+    let rig = FigureRig { eyes: Vec3::new(0.0, 0.15, 1.41), lamps: Vec3::new(0.0, 0.0, 1.6), head: Vec3::new(0.0, 0.0, 1.4), tip: Vec3::ZERO, tip_slot: 0, tip_lit: true };
     let mut f = Figure::new(seed);
     let mut out = std::io::BufWriter::new(std::fs::File::create(&a[1]).expect("the table"));
     writeln!(out, "t,look,loud,jaw,smile_l,smile_r,frown,press,pucker,teeth,side,open_l,open_r,slant,gaze_x,gaze_y,nod,turn,tilt,shine").unwrap();

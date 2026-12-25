@@ -21,8 +21,9 @@ and mods of your own copy of **OMSI 2** (the game itself is not included).
   time, late, early, paused or taking photos.
 - **Its own updates**: the program looks for new versions in this repository only.
 
-The models of J and V are not in this repository. The game reads them from `Humans/J_MurderDrones` and
-`Humans/Drone`; without them it shows the map's usual driver.
+The models of J and V are not in this repository. The game reads them from `Humans/J_MurderDrones`,
+`Humans/J_MurderDrones_Cat` (J in a fur-collared jacket with cat's ears) and `Humans/Drone`; without them
+it shows the map's usual driver.
 
 ## Building
 

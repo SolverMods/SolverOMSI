@@ -214,6 +214,7 @@ pub fn game_setting_options(key: &str) -> Vec<(&'static str, &'static str)> {
         "player_figure" => vec![
             ("auto", "Automatic"),
             ("j", "J (Murder Drones)"),
+            ("jcat", "J (Murder Drones), cat outfit"),
             ("v", "V (Murder Drones)"),
             ("map", "The map's driver"),
         ],
