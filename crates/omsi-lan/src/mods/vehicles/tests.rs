@@ -1291,3 +1291,46 @@ fn files_served_last_are_let_go_once_nobody_asks_for_them() {
     assert_eq!(kept.served(&ea.sha256).as_deref(), Some(&a));
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// A bus whose host is not reached is asked for again every few seconds: this machine's own
+/// copy, listed and hashed file by file, is found not to be it once, not every time - until
+/// the player asks for a retry. (It went on for the whole session, seconds of work each time.)
+#[test]
+fn our_own_copy_is_compared_once_for_a_bus_that_does_not_come() {
+    let v = Viewer::default();
+    let looks = std::cell::Cell::new(0);
+    let ask = |fp: &str, paint: &str| {
+        v.not_ours(
+            (fp.into(), "Vehicles/X/x.bus".into(), paint.into()),
+            || {
+                looks.set(looks.get() + 1);
+                Err("the copy here is another version".into())
+            },
+        )
+    };
+    let (fp, other) = ("v2-not-ours-test-a", "v2-not-ours-test-b");
+    for _ in 0..5 {
+        assert_eq!(
+            ask(fp, "red"),
+            Err("the copy here is another version".to_string())
+        );
+    }
+    assert_eq!(looks.get(), 1, "looked at once");
+    // another version of it, or another paint, is another bus
+    let _ = (ask(other, "red"), ask(fp, "blue"));
+    assert_eq!(looks.get(), 3);
+    // the Online menu's Retry bus sync: the copy here may have been updated since
+    v.retry_failed();
+    let _ = ask(fp, "red");
+    assert_eq!(looks.get(), 4);
+    // a copy that is the bus is answered as it is found
+    let here = v.not_ours(
+        (
+            "v2-not-ours-test-c".into(),
+            "Vehicles/X/x.bus".into(),
+            "".into(),
+        ),
+        || Ok(PathBuf::from("/omsi/x.bus")),
+    );
+    assert_eq!(here, Ok(PathBuf::from("/omsi/x.bus")));
+}
