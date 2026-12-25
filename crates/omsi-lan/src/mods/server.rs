@@ -63,10 +63,13 @@ fn serve_with_accept(
     let fleet_root = args.root.clone();
     upload::open();
     // (made in the background as before; made again without the host's bus once the player
-    // stops sharing it, `listing`)
+    // stops sharing it, `listing`). A hosting game keeps its bus for the others by its content
+    // (`upload::keep_own`): listed as well, a player got the whole pack around it, 5.5 GB for a
+    // bus of 0.8 GB, before the map was loaded
     let ready = {
         let args = args.clone();
-        listing::Listing::new(args.bus.is_some(), move |sharing| {
+        let lists_bus = args.bus.is_some() && !upload::a_hosting_game_takes_uploads();
+        listing::Listing::new(lists_bus, move |sharing| {
             if SHARE_MAPS.load(Ordering::Relaxed) {
                 collect(&args, sharing)
             } else {

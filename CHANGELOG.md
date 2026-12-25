@@ -116,6 +116,16 @@ SolverOMSI's first release, made from openOMSI 0.3.62.
   it had gone over all files of its session (eleven minutes for 95 000 files), and a tunnel closes
   a silent connection after two. A joining game now gets the buses the players drive at once. A
   game up to 0.3.62 that came through the tunnel gets them after a minute and a half.
+- **The list of the host's mods is made in under a minute and no longer fills the memory**: an object
+  folder that holds its textures a second time as `.sco` was listed again and again under names read
+  out of the pictures. On a big map that took the host eleven minutes, and its game grew by 1.4 GB a
+  minute meanwhile. It is done after 42 seconds there now, and the memory stays level.
+- **A game run without a window (`--offscreen`) lets go of what it uploads**: hosting a session with
+  one guest it grew by 50 MB a second. The game in a window was not affected.
+- **Joining no longer means downloading the host's whole bus pack**: the host's bus comes by itself,
+  only the files it uses, and the pack around it is not sent any more (0.8 GB instead of 5.5 GB for
+  one articulated bus). A player who has the host's map installed does not wait for gigabytes of
+  other mods either: the game starts without them when they would take more than three minutes.
 - **A bus that differs from the copy here no longer costs seconds of work again and again**: in a
   session whose host does not answer for its files, the game went over all files of its own copy
   (about 2000 for an articulated bus) on every retry. It does so once now, and the box standing in

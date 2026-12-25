@@ -417,7 +417,12 @@ pub fn share_mods(args: &mut LanConfig, lan: &mut LanSession) -> Option<crate::m
             args.map = map;
             match result {
                 Ok(r) => {
-                    let text = if r.fetched > 0 {
+                    let text = if r.left > 0 {
+                        format!(
+                            "Host's mods: {:.0} MB differ here and would take too long; the map is installed, so the game starts without them",
+                            r.left as f64 / 1e6
+                        )
+                    } else if r.fetched > 0 {
                         format!(
                             "Host's mods: {} files ({:.0} MB) fetched (kept for the next join)",
                             r.fetched,

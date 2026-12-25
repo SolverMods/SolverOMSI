@@ -130,6 +130,12 @@ pub(crate) fn run_offscreen(
         steps += 1;
         let t = std::time::Instant::now();
         let go_on = run.step(i)?;
+        // (nothing is drawn between the pictures: what the step uploaded goes to the GPU here, as
+        // a hidden window's does, `App::frame_hidden`. wgpu keeps every staging copy until the
+        // next submit, and a host with one guest grew by 50 MB a second)
+        let r = &run.renderer;
+        r.queue.submit(r.take_deferred_commands());
+        let _ = r.device.poll(wgpu::PollType::Poll);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if profile && i > 0 && ms > 50.0 {
             slow += 1;

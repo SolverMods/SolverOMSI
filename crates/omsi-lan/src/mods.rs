@@ -378,15 +378,16 @@ pub fn session_files(
     let mut files: HashMap<String, (String, PathBuf)> = HashMap::new();
     let mut folders_done: HashSet<String> = HashSet::new();
     let mut text_todo: Vec<(String, PathBuf)> = Vec::new();
+    // (the names a lookup steps over are left out here too: `texture/ab:cd` is `texture` to it,
+    // and as a folder of its own its files were listed again under that name)
     let norm = |p: &str| -> String {
-        let mut parts: Vec<String> = Vec::new();
-        for c in p.split(['/', '\\']) {
+        let mut parts: Vec<&str> = Vec::new();
+        for c in omsi_cfg::windows_components(p) {
             match c.trim() {
-                "" | "." => {}
                 ".." => {
                     parts.pop();
                 }
-                c => parts.push(c.to_string()),
+                c => parts.push(c.trim_end_matches(['.', ' '])),
             }
         }
         parts.join("/")
@@ -525,6 +526,10 @@ pub fn session_files(
             let Ok(text) = omsi_cfg::vfs::read_text(&path) else {
                 continue;
             };
+            // (a texture saved as `.sco` beside its `.dds` names nothing)
+            if text.starts_with("DDS |\0") {
+                continue;
+            }
             let here = rel
                 .rsplit_once('/')
                 .map(|(d, _)| d.to_string())
@@ -1093,6 +1098,21 @@ pub struct Report {
     pub refused: Vec<String>,
     /// Files of vehicles this machine has of its own (each file it has), left as they are here.
     pub kept_own: usize,
+    /// Bytes not waited for (`too_long`): the game starts with the map as it is installed here.
+    pub left: u64,
+}
+
+/// How long the download of the host's mods may hold the start of a game that has the host's map
+/// installed, and how long its pace is measured before that is told.
+const START_WITHIN: Duration = Duration::from_secs(180);
+const MEASURED_AFTER: Duration = Duration::from_secs(20);
+
+/// Would `total` bytes, `done` of them here after `took`, hold the start longer than
+/// `START_WITHIN`? A host sends 1 MB a second unless told otherwise, and a big map's list is
+/// 15 GB: a player who had the map, only not every object as the host has it, waited for hours.
+fn too_long(done: u64, total: u64, took: Duration) -> bool {
+    took >= MEASURED_AFTER
+        && took.as_secs_f64() * (total as f64 / done.max(1) as f64) > START_WITHIN.as_secs_f64()
 }
 
 /// Is `rel` a file of a vehicle (`Vehicles/<name>/...`, `Trains/<name>/...`) this machine has
@@ -1592,6 +1612,12 @@ fn fetch_with(
             ));
         }
     }
+    // (the map is installed here: the game can start without what is still to come)
+    let map_here = selected_request.is_none()
+        && !manifest.map.is_empty()
+        && refuse_path(&manifest.map).is_none()
+        && omsi_cfg::find_in_roots(&manifest.map).is_some_and(|(r, _)| !omsi_cfg::is_sandbox(&r));
+    let started = Instant::now();
     // every request at once (one after the other took a round trip per file: through a
     // tunnel a few hundred kB/s), the answers read as they come; a broken connection is
     // opened again and goes on with what is left (what came is in the store)
@@ -1695,9 +1721,25 @@ fn fetch_with(
             report.fetched += 1;
             report.bytes += len;
             progress(done, total, &e.path);
+            if map_here && too_long(done, total, started.elapsed()) {
+                report.left = total - done;
+                break;
+            }
         }
         let _ = raw.shutdown(std::net::Shutdown::Both);
         let _ = writer.join();
+        // (none of it is used: an object half from the host and half from here fits together
+        // nowhere. What came is in the store for the next join)
+        if report.left > 0 {
+            log::info!(
+                "LAN mods: {:.1} of {:.1} MB came in {:.0} s; the map is installed here, so the game starts without the rest",
+                done as f64 / 1e6,
+                total as f64 / 1e6,
+                started.elapsed().as_secs_f64()
+            );
+            upload::remember_host(host, session);
+            return Ok(report);
+        }
         left.drain(..got);
         if let Some(x) = failed {
             if attempt >= 8 || x.contains("the host says") {
@@ -1768,6 +1810,63 @@ fn fetch_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host's `Buildings_MC\\texture` held its textures a second time as `.sco`. Read as text,
+    /// their lines named folders like `texture/...` and `texture/q:x`, which a lookup takes for
+    /// `texture` itself: its files were listed again under each such name and read again, 178 000
+    /// names after half a minute on Grundorf, which has 7 000.
+    #[test]
+    fn a_folder_is_listed_once_whatever_names_a_file_spells_it_by() {
+        let dir = std::env::temp_dir().join(format!("omsi-lan-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        put("maps/AliasMap/global.cfg", b"[name]\nAlias\n");
+        put(
+            "maps/AliasMap/tile_0_0.map",
+            b"[object]\n0\nSceneryobjects\\AliasTest\\house.sco\n",
+        );
+        put("Sceneryobjects/AliasTest/house.sco", b"[mesh]\nhouse.o3d\n");
+        let lines = b"...\\w:z\nq:..\\w:z\nx\\..\\. .\\w:z\n..\\texture..\\w:z\n";
+        put("Sceneryobjects/AliasTest/texture/note.txt", lines);
+        put("Sceneryobjects/AliasTest/texture/wall.dds", b"DDS |\0\0\0");
+        let mut picture = b"DDS |\0\0\0\n..\\..\\AliasOther\\a.sco\n".to_vec();
+        picture.extend(lines);
+        put("Sceneryobjects/AliasTest/texture/wall.sco", &picture);
+        put("Sceneryobjects/AliasOther/a.sco", b"[mesh]\na.o3d\n");
+        omsi_cfg::add_content_root(dir.clone());
+        let (files, _) = session_files("maps/AliasMap/global.cfg", None, None, None);
+        omsi_cfg::remove_content_root(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = files.iter().map(|(rel, _)| rel.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Sceneryobjects/AliasTest/house.sco",
+                "Sceneryobjects/AliasTest/texture/note.txt",
+                "Sceneryobjects/AliasTest/texture/wall.dds",
+                "Sceneryobjects/AliasTest/texture/wall.sco",
+                "maps/AliasMap/global.cfg",
+                "maps/AliasMap/tile_0_0.map",
+            ]
+        );
+    }
+
+    /// A big download does not hold the start of a game that has the host's map; a short one,
+    /// and one whose pace is not known yet, does.
+    #[test]
+    fn only_a_long_download_is_not_waited_for() {
+        let s = Duration::from_secs;
+        assert!(!too_long(0, 15_000_000_000, s(5)), "not measured yet");
+        assert!(too_long(20_000_000, 15_000_000_000, s(20)));
+        assert!(too_long(0, 200_000_000, s(21)), "nothing came at all");
+        assert!(!too_long(20_000_000, 150_000_000, s(20)));
+        assert!(!too_long(2_000_000_000, 15_000_000_000, s(20)), "a fast line");
+        assert!(too_long(150_000_000, 151_000_000, s(200)));
+    }
 
     #[test]
     fn paths_that_are_refused() {

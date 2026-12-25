@@ -211,9 +211,10 @@ A player on foot can ride in another player's bus. To ask for a door, stand with
 
 ### The host's mods
 
-What the host's session uses beyond the OMSI 2 folder itself is offered to joining players: its map, bus, objects, splines, AI vehicles and people from the content folder or archives.
+What the host's session uses beyond the OMSI 2 folder itself is offered to joining players: its map, objects, splines, AI vehicles and people from the content folder or archives. The host's bus comes as [every other player's](#other-players-buses).
 
 - A joining game downloads what it lacks before it loads the map, and keeps it for next time.
+- A game that has the map installed waits for a short download only: when it would take more than three minutes, the game starts with the map as it is here.
 - Each file is checked against a SHA-256 hash.
 - Maps installed directly into the OMSI 2 folder are not passed on: every player needs them installed.
 - A big add-on map takes the host a while to list after it starts. A joining game waits for it.
