@@ -452,6 +452,7 @@ pub(super) fn select_options(key: &str) -> Vec<(&'static str, &'static str)> {
                 )
             })
             .collect(),
+        "player_figure" => crate::driver::own::choices(),
         _ => omsi_launcher_lib::game_setting_options(key),
     }
 }

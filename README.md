@@ -25,6 +25,11 @@ The models of J and V are not in this repository. The game reads them from `Huma
 `Humans/J_MurderDrones_Cat` (J in a fur-collared jacket with cat's ears) and `Humans/Drone`; without them
 it shows the map's usual driver.
 
+Any other figure can be added the same way: give its folder under `Humans` a text file
+`player_figure.txt` (UTF-8) whose first line is its name, and it is a choice of the menu too. A second
+line names the `.hum` when the folder holds several. The other players see it if they have the same
+folder.
+
 ## Building
 
 The same as openOMSI, see [docs/BUILDING.md](docs/BUILDING.md). On Windows:

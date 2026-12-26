@@ -3,16 +3,20 @@
 //!
 //! A LAN session names a figure by its `.hum` alone, so another player sees it when they have
 //! its folder too; [`figure_file`] finds it wherever this installation keeps it.
+//!
+//! The game has a word for two of them ([`FIGURES`]); any other folder under `Humans` that holds a
+//! `player_figure.txt` with a name for the menu is one as well ([`found`]).
 
 use super::cached_type;
+use omsi_cfg::player_figure as setting;
 use omsi_sim::human::HumanType;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A figure that comes with a folder of its own under `Humans`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnFigure {
-    /// The setting's word for it.
+    /// The setting's word for it, for one the content brings its file.
     pub key: &'static str,
     pub name: &'static str,
     /// Its file, from the content folder: what the other players' games are told.
@@ -31,10 +35,97 @@ pub const FIGURES: [OwnFigure; 3] = [
 pub const AUTO: &str = "auto";
 pub const MAP: &str = "map";
 
-/// The word of the setting `value` stands for.
+/// The word of the setting `value` stands for: one of the game's, or the file of a figure.
 pub fn word(value: &str) -> &'static str {
     let v = value.trim();
-    [MAP].into_iter().chain(FIGURES.iter().map(|f| f.key)).find(|k| k.eq_ignore_ascii_case(v)).unwrap_or(AUTO)
+    let own = [MAP].into_iter().chain(FIGURES.iter().map(|f| f.key)).find(|k| k.eq_ignore_ascii_case(v));
+    own.or_else(|| setting::file(v).map(kept)).unwrap_or(AUTO)
+}
+
+/// `s` for as long as the game runs, each once: the few files a player's setting names.
+fn kept(s: String) -> &'static str {
+    static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = all.iter().find(|k| **k == s) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.into_boxed_str());
+    all.push(k);
+    k
+}
+
+/// The `Humans` folders: the content's, and the one beside the game.
+fn humans_dirs() -> Vec<PathBuf> {
+    let mut dirs = omsi_cfg::content_dirs("Humans");
+    dirs.extend(std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("Humans"))));
+    dirs
+}
+
+/// What a figure's folder says in its `player_figure.txt`: the name, and the `.hum` when it names one.
+fn named(dir: &Path) -> Option<(String, Option<String>)> {
+    let text = omsi_cfg::vfs::read(&dir.join(setting::NAME_FILE)).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';']));
+    let name: String = lines.next()?.chars().filter(|c| !c.is_control()).take(60).collect();
+    Some((name, lines.next().map(String::from)))
+}
+
+/// The figures the content brings besides [`FIGURES`], by their folders' names: looked for once.
+fn found() -> &'static [OwnFigure] {
+    static FOUND: OnceLock<Vec<OwnFigure>> = OnceLock::new();
+    FOUND.get_or_init(|| found_in(&humans_dirs()))
+}
+
+fn found_in(dirs: &[PathBuf]) -> Vec<OwnFigure> {
+    let mut out: Vec<OwnFigure> = Vec::new();
+    for d in dirs {
+        for (folder, _) in omsi_cfg::vfs::list_dir(d).unwrap_or_default().into_iter().filter(|e| e.1) {
+            let dir = d.join(&folder);
+            let Some((name, hum)) = named(&dir) else { continue };
+            let hum = hum.or_else(|| {
+                let mut all: Vec<String> = omsi_cfg::vfs::list_dir(&dir)?.into_iter().map(|e| e.0.to_string_lossy().into_owned()).collect();
+                all.sort();
+                all.into_iter().find(|n| n.to_ascii_lowercase().ends_with(".hum"))
+            });
+            let file = hum.and_then(|h| setting::file(&format!("Humans/{}/{h}", folder.to_string_lossy())));
+            let Some(file) = file else {
+                log::warn!("{}: no .hum of the player's figure", dir.display());
+                continue;
+            };
+            if FIGURES.iter().map(|f| f.file).chain(out.iter().map(|f| f.file)).any(|f| f.eq_ignore_ascii_case(&file)) {
+                continue;
+            }
+            let file = kept(file);
+            out.push(OwnFigure { key: file, name: Box::leak(name.into_boxed_str()), file });
+        }
+    }
+    out.sort_by_key(|f| f.file.to_ascii_lowercase());
+    out
+}
+
+/// Every figure the player can choose.
+fn all() -> impl Iterator<Item = &'static OwnFigure> {
+    FIGURES.iter().chain(found())
+}
+
+/// The choices of the menu, as the setting's value and the name. One of [`FIGURES`] whose folder
+/// has a `player_figure.txt` goes by the name in it.
+pub fn choices() -> Vec<(&'static str, &'static str)> {
+    static CHOICES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    let make = || {
+        let dirs = humans_dirs();
+        let own = |f: &OwnFigure| {
+            let folder = f.file.split('/').nth(1)?;
+            let (name, _) = dirs.iter().find_map(|d| named(&d.join(folder)))?;
+            Some(kept(name))
+        };
+        [(AUTO, "Automatic")]
+            .into_iter()
+            .chain(all().map(|f| (f.key, own(f).unwrap_or(f.name))))
+            .chain([(MAP, "The map's driver")])
+            .collect()
+    };
+    CHOICES.get_or_init(make).clone()
 }
 
 /// What was chosen, and the file that makes (looked for once per choice).
@@ -51,20 +142,22 @@ pub fn choose(value: &str) -> bool {
     true
 }
 
-/// Whether `name` (a file's, in small letters) is that of one of [`FIGURES`].
-pub(super) fn is_own(name: &str) -> bool {
-    FIGURES.iter().any(|f| file_name(f.file).eq_ignore_ascii_case(name))
+/// Whether `path` is the player's to choose, and nobody else's to be: one of [`FIGURES`] by its
+/// name wherever it lies, or one the content brings.
+pub(super) fn is_own(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    FIGURES.iter().any(|f| file_name(f.file).eq_ignore_ascii_case(&name)) || known(path).is_some()
 }
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// The figure of [`FIGURES`] that `path` is the file of: by its folder and its name, in whatever
+/// The figure that `path` is the file of: by its folder and its name, in whatever
 /// installation it lies.
 fn known(path: &Path) -> Option<&'static OwnFigure> {
     let p = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    FIGURES.iter().find(|f| {
+    all().find(|f| {
         let file = f.file.to_ascii_lowercase();
         p == file || p.strip_suffix(&file).is_some_and(|before| before.ends_with('/'))
     })
@@ -81,7 +174,7 @@ pub fn figure_file(root: &Path, rel: &str) -> Option<PathBuf> {
         .find(|p| omsi_cfg::vfs::is_file(p))
 }
 
-/// The name the other players' games are told for the figure in `path`: that of [`FIGURES`]
+/// The name the other players' games are told for the figure in `path`: that of the player's own
 /// however this installation spells it and wherever it lies, else None (it goes by its content
 /// folder like any other).
 pub fn shared_name(path: &Path) -> Option<&'static str> {
@@ -107,12 +200,14 @@ pub fn said(root: &Path, rel: &str) -> String {
 
 /// Whether what the setting's `value` stands for can be had here.
 pub fn here(root: &Path, value: &str) -> bool {
-    FIGURES.iter().find(|f| f.key == word(value)).is_none_or(|f| figure_file(root, f.file).is_some())
+    let word = word(value);
+    let file = FIGURES.iter().find(|f| f.key == word).map(|f| f.file).or((word.contains('/')).then_some(word));
+    file.is_none_or(|f| figure_file(root, f).is_some())
 }
 
-/// Those of [`FIGURES`] that are here.
+/// Those that are here.
 pub fn installed(root: &Path) -> Vec<&'static OwnFigure> {
-    FIGURES.iter().filter(|f| figure_file(root, f.file).is_some()).collect()
+    all().filter(|f| figure_file(root, f.file).is_some()).collect()
 }
 
 /// The first line of `Humans/player_driver.txt` that is not a remark.
@@ -140,11 +235,11 @@ fn file_of(word: &str, root: &Path) -> Option<PathBuf> {
     if word == MAP {
         return None;
     }
-    if let Some(f) = FIGURES.iter().find(|f| f.key == word) {
-        if let Some(p) = figure_file(root, f.file) {
+    if let Some(file) = FIGURES.iter().find(|f| f.key == word).map(|f| f.file).or(word.contains('/').then_some(word)) {
+        if let Some(p) = figure_file(root, file) {
             return Some(p);
         }
-        log::warn!("the player's figure {}: {} is not here", f.name, f.file);
+        log::warn!("the player's figure {file} is not here");
     }
     let named = listed(root).and_then(|l| {
         let p = figure_file(root, &l.replace('\\', "/"));
@@ -202,6 +297,7 @@ mod tests {
     #[test]
     fn the_setting_names_a_figure_the_map_or_neither() {
         assert_eq!(["j", " V ", "JCat", "MAP", "auto", "", "n"].map(word), ["j", "v", "jcat", MAP, AUTO, AUTO, AUTO]);
+        assert_eq!(word("Humans\\J_net\\j.hum"), "Humans/J_net/j.hum");
     }
 
     #[test]
@@ -215,6 +311,31 @@ mod tests {
         for p in ["C:/g/NoHumans/Drone/drone_driver.hum", "Humans/People/man01.hum", "drone_driver.hum"] {
             assert_eq!(shared_name(Path::new(p)), None, "{p}");
         }
-        assert!(is_own("drone_driver.hum") && is_own("j_murderdrones.hum") && !is_own("dbc_man04_driver.hum"));
+        let own = |n: &str| is_own(Path::new(n));
+        assert!(own("a/drone_driver.hum") && own("b/J_MurderDrones.hum") && !own("People/dbc_man04_driver.hum"));
+    }
+
+    #[test]
+    fn a_folder_that_names_its_figure_is_a_choice() {
+        let d = std::env::temp_dir().join(format!("own-figures-{}", std::process::id()));
+        let file = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        file("J_net/player_figure.txt", "\u{feff}# a remark\r\nJ: żółta kurtka\r\n");
+        file("J_net/drone_driver.hum", "");
+        file("Coat/player_figure.txt", "J in a raincoat\nb.hum\n");
+        file("Coat/a.hum", "");
+        file("Coat/b.hum", "");
+        file("Empty/player_figure.txt", "nobody\n");
+        file("People/man01.hum", "");
+        // (that of a word of the game: its name only)
+        file("Drone/player_figure.txt", "J\n");
+        file("Drone/drone_driver.hum", "");
+        let found = found_in(std::slice::from_ref(&d));
+        let _ = std::fs::remove_dir_all(&d);
+        let got: Vec<_> = found.iter().map(|f| (f.key, f.name)).collect();
+        assert_eq!(got, [("Humans/Coat/b.hum", "J in a raincoat"), ("Humans/J_net/drone_driver.hum", "J: żółta kurtka")]);
     }
 }

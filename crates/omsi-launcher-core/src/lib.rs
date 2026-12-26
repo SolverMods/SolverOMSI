@@ -3602,7 +3602,8 @@ pub fn settings_from_text_on(text: Option<&str>, phone: bool) -> Value {
     v["photo_mode"] = json!("simple");
     // the people as drawn: the content's own, or the Rocketbox avatars (this computer only)
     v["character_models"] = json!("original");
-    // the player's own figure: j, v, map (the map's driver) or auto (whichever is installed)
+    // the player's own figure: j, v, map (the map's driver), auto (whichever is installed) or the
+    // file of one the content brings (omsi_cfg::player_figure)
     v["player_figure"] = json!("auto");
     v["units"] = json!("metric");
     v["time_format"] = json!("24h");
@@ -4080,7 +4081,12 @@ pub fn settings_from_text_on(text: Option<&str>, phone: bool) -> Value {
                     _ => "auto",
                 })
             }
-            "player_figure" => v[&k] = json!(player_figure(val)),
+            "player_figure" | omsi_cfg::player_figure::FILE_KEY => {
+                let now = v["player_figure"].as_str().unwrap_or("auto");
+                if let Some(new) = omsi_cfg::player_figure::after(now, &k, val) {
+                    v["player_figure"] = json!(player_figure(&new));
+                }
+            }
             "character_models" => {
                 v[&k] = json!(if val.eq_ignore_ascii_case("improved") {
                     "improved"
@@ -4811,14 +4817,12 @@ fn write_display_settings(text: &mut String, v: &Value) {
     ));
 }
 
-/// The `player_figure` setting's value (the game's `omsi_scene::driver::own`).
-fn player_figure(v: &str) -> &'static str {
+/// The `player_figure` setting's value (the game's `omsi_scene::driver::own`): a word, or the file
+/// of a figure the content brings.
+fn player_figure(v: &str) -> String {
     match v.trim().to_ascii_lowercase().as_str() {
-        "j" => "j",
-        "jcat" => "jcat",
-        "v" => "v",
-        "map" => "map",
-        _ => "auto",
+        w @ ("j" | "jcat" | "v" | "map") => w.into(),
+        _ => omsi_cfg::player_figure::file(v).unwrap_or_else(|| "auto".into()),
     }
 }
 
@@ -5521,10 +5525,11 @@ pub fn settings_to_text(v: &Value, old: Option<&str>) -> String {
             "original"
         }
     ));
-    text.push_str(&format!(
-        "player_figure={}\n",
-        player_figure(v.get("player_figure").and_then(|x| x.as_str()).unwrap_or("auto"))
-    ));
+    text.push_str(&omsi_cfg::player_figure::lines(&player_figure(
+        v.get("player_figure")
+            .and_then(|x| x.as_str())
+            .unwrap_or("auto"),
+    )));
     text.push_str(&format!(
         "character_models={}\n",
         if v.get("character_models").and_then(|x| x.as_str()) == Some("improved") {

@@ -40,6 +40,7 @@ pub mod number;
 pub mod overrides;
 pub mod panic_guard;
 pub mod par;
+pub mod player_figure;
 pub mod profile_keys;
 pub mod publisher;
 pub mod radio;

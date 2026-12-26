@@ -8,6 +8,10 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
 
 ### New and improved
 
+- **Your own figures in the menu**: every folder under `Humans` with a `player_figure.txt` (its first
+  line is the name) is a choice of Esc → Options → Gameplay → Character, beside J, V and the map's
+  driver, and is remembered like them. In multiplayer the other players see it if they have the same
+  folder; it never drives the AI buses.
 - **Minimum frame rate**: *Settings → Graphics → Display → Minimum frame rate* (Off, 30, 45, 50
   or 60 fps; Off by default, and then nothing changes). Under the rate you chose, the game lowers
   the costly graphics one step at a time while you drive - mirrors drawn less often, fewer light

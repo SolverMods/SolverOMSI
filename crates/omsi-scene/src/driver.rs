@@ -2123,7 +2123,7 @@ pub fn driver_type(world: &crate::World, pick: u64) -> Option<Arc<HumanType>> {
                 for (n, _) in omsi_cfg::vfs::list_dir(&d).unwrap_or_default() {
                     let lower = n.to_string_lossy().to_ascii_lowercase();
                     // (nor a figure that is the player's to choose)
-                    if lower.ends_with(".hum") && lower.contains("driver") && !own::is_own(&lower) {
+                    if lower.ends_with(".hum") && lower.contains("driver") && !own::is_own(&d.join(&n)) {
                         found.push(d.join(&n));
                     }
                 }

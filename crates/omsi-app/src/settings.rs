@@ -995,7 +995,7 @@ impl Settings {
                 "passenger_full_bus_reaction" => s.passenger_full_bus_reaction = b(v),
                 "pax_short_rides_stand" => s.pax_short_rides_stand = b(v),
                 "passenger_animation" => s.passenger_animation = if v.eq_ignore_ascii_case("enhanced") { "enhanced" } else { "original" }.into(),
-                "player_figure" => s.player_figure = omsi_scene::driver::own::word(v).into(),
+                "player_figure" | omsi_cfg::player_figure::FILE_KEY => if let Some(now) = omsi_cfg::player_figure::after(&s.player_figure, &k, v) { s.player_figure = omsi_scene::driver::own::word(&now).into() },
                 "character_models" => s.character_models = if v.eq_ignore_ascii_case("improved") { "improved" } else { "original" }.into(),
                 "detail_textures" | "fractal" => s.detail_textures = b(v),
                 "ground_bump" => s.ground_bump = b(v),
@@ -1445,7 +1445,7 @@ impl Settings {
         text.push_str(&format!("passenger_full_bus_reaction={}\n", self.passenger_full_bus_reaction as u8));
         text.push_str(&format!("pax_short_rides_stand={}\n", self.pax_short_rides_stand as u8));
         text.push_str(&format!("photo_mode={}\n", self.photo_mode));
-        text.push_str(&format!("character_models={}\nplayer_figure={}\n", self.character_models, self.player_figure));
+        text.push_str(&format!("character_models={}\n{}", self.character_models, omsi_cfg::player_figure::lines(&self.player_figure)));
         text.push_str(&format!("units={}\n", self.units));
         text.push_str(&format!("time_format={}\n", self.time_format));
         text
