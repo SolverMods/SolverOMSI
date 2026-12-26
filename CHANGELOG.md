@@ -12,6 +12,10 @@ promoted to stable releases (see [docs/VERSIONING.md](docs/VERSIONING.md)); the 
   line is the name) is a choice of Esc → Options → Gameplay → Character, beside J, V and the map's
   driver, and is remembered like them. In multiplayer the other players see it if they have the same
   folder; it never drives the AI buses.
+- **Figures with long legs sit better**: they stretch their legs forward instead of sitting on the
+  edge of the seat with the knees up, and the hands rest on the wheel where the thighs leave room.
+  A figure's `character.json` can limit how far the knees go apart (`seat.knees_most`) and draw a
+  skirt up on the seat (`lace.tuck`), so that it no longer hangs through the cushion.
 - **Minimum frame rate**: *Settings → Graphics → Display → Minimum frame rate* (Off, 30, 45, 50
   or 60 fps; Off by default, and then nothing changes). Under the rate you chose, the game lowers
   the costly graphics one step at a time while you drive - mirrors drawn less often, fewer light

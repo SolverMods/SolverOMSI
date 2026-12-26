@@ -182,6 +182,9 @@ pub struct Tuning {
     pub palm_half: f32,
     /// Seated: how far each thigh opens outwards (degrees), the tips in front of the knees (m).
     pub knee_spread: f32,
+    /// The furthest apart her knees may be where a cab is looked for room (degrees): a skirt does
+    /// not sit with a leg on each side of the seat.
+    pub knees_most: f32,
     pub seat_feet: f32,
     pub tail: TailTuning,
     pub hair: Spring,
@@ -191,6 +194,9 @@ pub struct Tuning {
     /// Seated: how far the needle slides into the canister (m) and the joints that fold away
     /// into their root (the cape's: it would lie between her back and the seat).
     pub retract_seated: f32,
+    /// How far the panels of a skirt are drawn up on a seat (degrees, behind and at the sides):
+    /// the cloth between them and the hips would hang through the cushion.
+    pub tuck: [f32; 2],
     /// How the coil lives: how much, the furthest from where it lies (m), and the seconds between
     /// two times its end lies down differently.
     pub coil_life: f32,
@@ -296,6 +302,7 @@ impl Tuning {
             finger_half: j.num("/hands/finger_half", 0.0155).clamp(0.002, 0.05),
             palm_half: j.num("/hands/palm_half", 0.018).clamp(0.002, 0.08),
             knee_spread: j.num("/seat/knee_spread", 7.0).clamp(-10.0, 40.0),
+            knees_most: j.num("/seat/knees_most", 90.0).clamp(2.0, 90.0),
             seat_feet: j.num("/seat/feet_forward", 0.05).clamp(-0.3, 0.5),
             tail: TailTuning {
                 spring: spring(
@@ -412,6 +419,7 @@ impl Tuning {
                     bend: 70.0,
                 },
             ),
+            tuck: j.nums("/lace/tuck", [0.0; 2]).map(|v| v.clamp(0.0, 90.0)),
             retract_seated: j.num("/seat/retract_needle", 0.185).clamp(0.0, 0.6),
             coil_life: j.num("/seat/coil_life", 1.0).clamp(0.0, 2.0),
             coil_room: j.num("/seat/coil_room", 0.02).clamp(0.0, 0.1),

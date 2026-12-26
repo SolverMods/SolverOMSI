@@ -110,9 +110,29 @@ pub(super) fn find_chains(joints: &[CharJoint], t: &Tuning) -> Vec<Hanging> {
     out
 }
 
+/// A panel of a skirt hangs on a thigh and stands off it; behind, on a seat, that is down through
+/// the cushion. There it lies along the thigh instead, drawn up by the character's `tuck`: the way
+/// it points then, seen from the thigh.
+fn tucked(ch: &Character, l: &Links) -> Option<Vec3> {
+    let b = &ch.body;
+    let side = (0..2).find(|&s| b.thigh[s] == l.anchor)?;
+    let rest = |k: usize| ch.joints[k].rest;
+    let along = (rest(b.shin[side]) - rest(l.anchor)).normalize_or(Vec3::NEG_Z);
+    let off = rest(*l.joints.first()?) - rest(l.anchor);
+    let off = (off - along * off.dot(along)).normalize_or_zero();
+    let behind = smoothstep(0.3, 0.8, -off.y);
+    let [back, sides] = ch.tuning.tuck;
+    let up = (back * behind).max(sides * smoothstep(-0.6, -0.2, -off.y));
+    (behind > 0.0 || up > 0.0).then(|| {
+        Quat::from_rotation_x(up.to_radians()) * l.dirs[0].lerp(along, behind).normalize_or(along)
+    })
+}
+
 pub(super) struct Dangle {
     chains: Vec<Chain>,
     links: Vec<Links>,
+    /// Where a skirt's panel points on a seat (see [`tucked`]).
+    tucked: Vec<Option<Vec3>>,
     time: f32,
 }
 
@@ -121,7 +141,7 @@ impl Dangle {
         use solve::*;
         let rest = tail::at_rest(ch);
         let body = obstacles(ch, &rest);
-        let links = ch
+        let links: Vec<Links> = ch
             .chains
             .iter()
             .map(|h| {
@@ -140,6 +160,7 @@ impl Dangle {
             .collect();
         Dangle {
             chains: vec![Chain::default(); ch.chains.len()],
+            tucked: links.iter().map(|l| tucked(ch, l)).collect(),
             links,
             time: 0.0,
         }
@@ -196,6 +217,16 @@ impl Dangle {
             }
         }
         let mut around = now.clone();
+        let on_seat: Vec<Option<Vec<Vec3>>> = self
+            .links
+            .iter()
+            .zip(&self.tucked)
+            .map(|(l, to)| {
+                let mut dirs = to.filter(|_| fold > 0.0).map(|_| l.dirs.clone())?;
+                dirs[0] = dirs[0].lerp((*to)?, fold).normalize_or(dirs[0]);
+                Some(dirs)
+            })
+            .collect();
         // (at a distance nobody sees a lock of hair go through a collar)
         let solid = input.detail == Detail::Near;
         for &f in &mover.steps {
@@ -220,7 +251,11 @@ impl Dangle {
                 } else {
                     Vec3::ZERO
                 };
-                let capsules: &[Capsule] = if solid || ch.chains[i].kind == Kind::Cape {
+                // (a skirt she sits on is under the thigh, not beside it)
+                let under = fold > 0.0 && ch.tuning.tuck[0] > 0.0 && on_seat[i].is_some();
+                let capsules: &[Capsule] = if under {
+                    &[]
+                } else if solid || ch.chains[i].kind == Kind::Cape {
                     &around
                 } else {
                     &[]
@@ -232,7 +267,7 @@ impl Dangle {
                     pull: gust - input.accel,
                     push: &[],
                 };
-                self.chains[i].step(l, &a, &l.dirs);
+                self.chains[i].step(l, &a, on_seat[i].as_ref().unwrap_or(&l.dirs));
             }
             self.hold_together(ch);
         }

@@ -334,7 +334,11 @@ const AGAIN: u32 = 4;
 const WORTH: usize = 8;
 /// Where a leg is tried from its usual place: sideways (out) and forward (m).
 const ASIDE: [f32; 7] = [-0.18, -0.12, -0.06, 0.0, 0.06, 0.12, 0.18];
-const AHEAD: [f32; 8] = [-0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32];
+const AHEAD: [f32; 9] = [-0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32, 0.42];
+/// The top of a thigh this far (m) above her hips is no higher than they are themselves, and what
+/// a knee costs that is higher (by the square of the centimetres).
+const KNEE_UP: f32 = 0.08;
+const KNEE: f32 = 0.1;
 /// The hands' rests tried (degrees from the top): ten to two, a little higher where the dashboard
 /// is close beside the wheel, and lower and lower. Each hand has its own.
 const RESTS: [f32; 6] = [60.0, 70.0, 80.0, 90.0, 100.0, 110.0];
@@ -417,7 +421,9 @@ fn legs(s: &mut Sitter, body: &Body, cab: &Cab, stand: &Stand, spread: f32) -> [
             let out = right * [-1.0, 1.0][k];
             let across = |p: Vec3, r: f32| (r - (p - s.seat.hip).dot(out)).max(0.0) * 100.0;
             let over = limbs.iter().filter(|l| matches!(l.limb, Limb::Shin(_))).map(|l| across(l.a, l.ra).max(across(l.b, l.rb))).fold(0.0, f32::max);
-            let c = own[k] + sq((far - 0.97).max(0.0) * 100.0) + 0.7 * sq((over - 0.5).max(0.0)) + cost(body, cab, &s.state, stand, is_leg(k as u8)).0;
+            // (a knee that stands up over her hips is in the way of the arm above it)
+            let up = limbs.iter().filter(|l| matches!(l.limb, Limb::Thigh(_))).map(|l| (l.a.z + l.ra).max(l.b.z + l.rb) - s.seat.hip.z - KNEE_UP).fold(0.0, f32::max);
+            let c = own[k] + KNEE * sq(up * 100.0) + sq((far - 0.97).max(0.0) * 100.0) + 0.7 * sq((over - 0.5).max(0.0)) + cost(body, cab, &s.state, stand, is_leg(k as u8)).0;
             if c < best[k].cost {
                 best[k] = Leg { cost: c, foot: at[k], limbs };
             }
@@ -510,6 +516,27 @@ fn smoothest(at: &[ArmAt], turns: &[f32]) -> Vec<usize> {
         k = sums[i][k].1;
     }
     way
+}
+
+/// Which of the places on the rim each hand rests at, from what the arms cost at all of them, the
+/// legs where they are: clear of her there and as far to both sides as the hand goes at least, not
+/// held out straight, about as high as the other one.
+fn rests(at: &Arms, tried: std::ops::RangeInclusive<usize>) -> [usize; 2] {
+    let each = |side: usize, r: usize| {
+        let c = |k: usize| at[side].get(k).map_or(600.0, |a| a.cost.iter().copied().fold(600.0, f32::min));
+        let straight = if at[side][r].stretch >= FAR_ENOUGH { 9.0 } else { 0.0 };
+        c(r) * 0.5 + c(r.saturating_sub(2)) * 0.2 + c(r + 2) * 0.3 + 0.002 * sq(FROM + STEP * r as f32 - 70.0) + straight
+    };
+    let (mut least, mut best) = (f32::MAX, [*tried.start(); 2]);
+    for l in tried.clone() {
+        for r in tried.clone() {
+            let c = each(0, l) + each(1, r) + 0.004 * sq((l as f32 - r as f32) * STEP);
+            if c < least {
+                (least, best) = (c, [l, r]);
+            }
+        }
+    }
+    best
 }
 
 /// `f` of each, on a few threads of its own: the game's shared ones draw the frames meanwhile.
@@ -725,9 +752,12 @@ pub(super) fn fit(ch: &Character, body: &Body, cab: &Cab, seat: &Seat) -> Fit {
         }
         (!all.is_empty()).then(|| all.swap_remove(0))
     };
-    let mut best = try_all(&SLIDES, &SPREADS);
+    let most = ch.tuning().knees_most;
+    let mut spreads = SPREADS.map(|s| s.min(most)).to_vec();
+    spreads.dedup();
+    let mut best = try_all(&SLIDES, &spreads);
     if let Some(b) = &best {
-        let near = [b.spread - 5.0, b.spread, b.spread + 5.0];
+        let near = [b.spread - 5.0, b.spread, (b.spread + 5.0).min(most)];
         let closer = try_all(&[b.slide - CLOSER, b.slide, b.slide + CLOSER], &near);
         if closer.as_ref().is_some_and(|c| c.total < b.total) {
             best = closer;
@@ -749,25 +779,23 @@ pub(super) fn fit(ch: &Character, body: &Body, cab: &Cab, seat: &Seat) -> Fit {
         let fine: Vec<f32> = (0..13).map(|k| -60.0 + 15.0 * k as f32).collect();
         let angles = || (0..ANGLES).map(|k| FROM + STEP * k as f32);
         let index = |rest: f32| ((rest - FROM) / STEP).round() as usize;
-        let mut at_rest = way.rest.map(|r| index(RESTS[r]));
         let mut plain = Sitter::new(ch, seat, 0.0, None);
         let mut at = arms(&mut plain, body, cab, &stand, &fine, angles());
-        for (at, rest) in at.iter().zip(&mut at_rest) {
-            while at[*rest].stretch >= FAR_ENOUGH && *rest < index(RESTS[RESTS.len() - 1]) {
-                *rest += 1;
-            }
-        }
-        let far = |at: &[Vec<ArmAt>; 2]| at.iter().zip(at_rest).map(|(a, r)| a[r].stretch).fold(0.0, f32::max);
+        // (lower on the rim an arm need not be held out so straight; but there her thighs are)
+        let rests = |at: &Arms| rests(&beside(at, &legs), index(RESTS[0])..=index(RESTS[RESTS.len() - 1]));
+        let mut at_rest = rests(&at);
+        let far = |at: &Arms, at_rest: [usize; 2]| at.iter().zip(at_rest).map(|(a, r)| a[r].stretch).fold(0.0, f32::max);
         // still out of reach: lean a little
         for lean in [2.5, 5.0] {
-            if far(&at) < FAR_ENOUGH {
+            if far(&at, at_rest) < FAR_ENOUGH {
                 break;
             }
             f.lean = lean;
             plain = Sitter::new(ch, seat, lean, None);
             at = arms(&mut plain, body, cab, &stand, &fine, angles());
+            at_rest = rests(&at);
         }
-        f.stretch = far(&at);
+        f.stretch = far(&at, at_rest);
         let trunk: Vec<Capsule> = body.capsules(&plain.state, &stand, |l| matches!(l, Limb::Head | Limb::Trunk | Limb::Hips)).collect();
         if let Some((side, ..)) = seat.lever {
             let rest: Vec<Capsule> = trunk.iter().chain(&legs).copied().collect();
